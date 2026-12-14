@@ -2,6 +2,8 @@
 
 Runs in-process with the web app by default, or standalone: `python -m clipmachine worker`.
 Also schedules discovery for every niche every CM_DISCOVERY_MINUTES (default 30).
+Two lanes: the general lane takes any job (highest priority first); the fast lane only takes
+live-clip jobs, so a 6-hour VOD analysis never delays a live moment.
 """
 from __future__ import annotations
 
@@ -12,12 +14,15 @@ import time
 import traceback
 from datetime import timedelta
 
+from sqlalchemy import update
 from sqlmodel import select
 
 from .db import Clip, Job, Niche, Post, Source, enqueue, session, utcnow
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
+LIVE_PRIORITY = 10
+_claim_lock = threading.Lock()
 DISCOVERY_EVERY = timedelta(minutes=int(os.environ.get("CM_DISCOVERY_MINUTES", "30")))
 
 
@@ -48,22 +53,28 @@ def _mark_failed(job: Job, err: str) -> None:
             s.commit()
 
 
-def claim_next() -> Job | None:
-    with session() as s:
-        job = s.exec(
-            select(Job).where(Job.status == "pending", Job.run_after <= utcnow()).order_by(Job.id)
-        ).first()
+def claim_next(min_priority: int | None = None) -> Job | None:
+    with _claim_lock, session() as s:
+        q = select(Job).where(Job.status == "pending", Job.run_after <= utcnow())
+        if min_priority is not None:
+            q = q.where(Job.priority >= min_priority)
+        job = s.exec(q.order_by(Job.priority.desc(), Job.id)).first()
         if job is None:
             return None
-        job.status, job.attempts, job.updated_at = "running", job.attempts + 1, utcnow()
-        s.add(job)
+        # Conditional update so two worker processes can never both take the same job.
+        res = s.execute(
+            update(Job).where(Job.id == job.id, Job.status == "pending")
+            .values(status="running", attempts=Job.attempts + 1, updated_at=utcnow())
+        )
         s.commit()
+        if res.rowcount != 1:
+            return None
         s.refresh(job)
         return job
 
 
-def run_one() -> bool:
-    job = claim_next()
+def run_one(min_priority: int | None = None) -> bool:
+    job = claim_next(min_priority)
     if job is None:
         return False
     log.info("job %s %s(%s) attempt %s", job.id, job.kind, job.ref_id, job.attempts)
@@ -108,14 +119,16 @@ def schedule_discovery() -> None:
         enqueue("discover", nid)
 
 
-def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0) -> None:
-    recover_stuck()
+def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane: bool = False) -> None:
     stop = stop or threading.Event()
+    if not fast_lane:
+        recover_stuck()
     while not stop.is_set():
         try:
-            schedule_discovery()
-            if not run_one():
-                stop.wait(idle_sleep)
+            if not fast_lane:
+                schedule_discovery()
+            if not run_one(LIVE_PRIORITY if fast_lane else None):
+                stop.wait(1.0 if fast_lane else idle_sleep)
         except Exception:  # never let the loop die
             log.exception("worker loop error")
             stop.wait(5)
@@ -124,6 +137,7 @@ def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0) -> None:
 def start_background() -> threading.Event:
     stop = threading.Event()
     threading.Thread(target=loop, args=(stop,), name="clipmachine-worker", daemon=True).start()
+    threading.Thread(target=loop, args=(stop,), kwargs={"fast_lane": True}, name="clipmachine-fastlane", daemon=True).start()
     return stop
 
 

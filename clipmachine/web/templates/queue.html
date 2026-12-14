@@ -12,7 +12,7 @@
       <div class="vph"><span class="st {{ c.status }}">{{ c.status }}</span>{% if c.error %}<div class="err small">{{ c.error[-300:] }}</div>{% endif %}</div>
     {% endif %}
     <div class="qbody">
-      <b>{{ c.title or 'Untitled' }}</b>
+      <b>{% if src and src.kind == 'capture' %}<span class="pill live">● LIVE</span> {% endif %}{{ c.title or 'Untitled' }}</b>
       <div class="muted small">{{ c.duration|round|int }}s · <a href="/sources/{{ c.source_id }}#clip{{ c.id }}">{{ (src.title if src else '')[:50] }}</a>
         {% if cr %}· <span class="pill {{ 'ok' if cr.can_publish else 'warn' }}">{{ cr.rights }}</span>{% endif %}</div>
       {% for p in posted.get(c.id, []) %}{% set a = amap.get(p.account_id) %}

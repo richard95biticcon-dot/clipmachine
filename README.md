@@ -5,11 +5,19 @@ pages in a few clicks. Strategy, niche choice and the roadmap are in [SCOPE.md](
 
 ## Quick start
 
-Requires Python 3.11+ and ffmpeg with libass (`apt install ffmpeg` / `brew install ffmpeg`).
+You need **Python 3.11+**, **git** and **ffmpeg**:
+- Windows: install Python from python.org (tick "Add to PATH"), then `winget install Gyan.FFmpeg` and `winget install Git.Git`
+- Mac: `brew install python ffmpeg git`
+- Linux: `sudo apt install python3-venv ffmpeg git`
+
+```bash
+git clone https://github.com/richard95biticcon-dot/clipmachine.git && cd clipmachine
+```
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 ```
+(Windows PowerShell: `python -m venv .venv` then `.venv\Scripts\Activate.ps1`)
 
 ```bash
 pip install -r requirements.txt
@@ -31,7 +39,7 @@ Without the optional keys, discovery falls back to YouTube RSS. Pasting URLs, an
 | `YOUTUBE_API_KEY` | live status, viewer counts, "Find live now" | Google Cloud → enable YouTube Data API v3 → API key |
 | `TWITCH_CLIENT_ID/SECRET` | Twitch live-now, VODs, crowd-made clips | dev.twitch.tv → Register your application |
 | `client_secret.json` | one-click YouTube uploads | Google Cloud → OAuth client (Web), redirect `{CM_BASE_URL}/oauth/google/callback` |
-| `pip install faster-whisper` | transcripts for videos with no captions (Twitch/Kick VODs) | uses a local model; a GPU is recommended |
+| `pip install faster-whisper` | transcripts for videos with no captions (Twitch/Kick VODs, **live clips**) | uses a local model; a GPU is recommended for long VODs |
 
 ## Using it
 
@@ -45,12 +53,31 @@ Without the optional keys, discovery falls back to YouTube RSS. Pasting URLs, an
 6. **Publish queue**: tick the pages, then **Publish**. YouTube uploads directly. TikTok/IG get an export package on **Posts**
    (download the video + caption, post it, paste the live URL back for campaign submission).
 
+## Live clipping
+
+Clip moments *while the stream is still live*, minutes after they happen.
+
+1. Watchlist → creator → tick **🔴 live clipping** (only creators with `campaign` / `permission` / `own` rights).
+2. Keep the app running. Every 2 minutes it checks who is live (Twitch, Kick, YouTube, no API keys needed)
+   and records up to `CM_LIVE_MAX_STREAMS` streams (default 3) into a rolling 30-minute buffer.
+3. Moments are caught automatically:
+   - **Twitch chat spikes**: chat suddenly much faster than normal, hype words, people typing "clip it" (free, no key)
+   - **loud moments**: audio far above the stream's normal level (all platforms)
+   - **you**: the ✂ *Clip last 30s / 60s / 90s* buttons on the **🔴 Live** page
+4. Each moment is cut from the buffer, trimmed to the best 10–60s by Claude (with faster-whisper installed, otherwise
+   kept as a raw cut you trim on the review page), rendered at top priority, and lands in the publish queue
+   marked **● LIVE**. Turn on **🔔 Enable alerts** on the Live page for a browser notification when a clip is ready.
+
+Resources: about 0.5–1.5 GB of disk per hour of 720p stream (the buffer is pruned to 30 min; captured moments are kept
+in `data/work/live`). A normal laptop or small VPS handles ~3 streams; transcription is faster with a GPU.
+
 ## CLI
 
 ```bash
-python -m clipmachine serve --port 8000          # dashboard + worker
+python -m clipmachine serve --port 8000          # dashboard + worker + live watcher
 python -m clipmachine serve --no-worker          # run the worker in another process:
 python -m clipmachine worker
+python -m clipmachine live                       # live watcher alone (with serve --no-live)
 python -m clipmachine discover [--niche 1]       # one discovery pass, prints a report
 python -m clipmachine analyze 12                 # analyze source 12 now
 python -m clipmachine render 34                  # render clip 34 now
@@ -69,6 +96,7 @@ clipmachine/
   highlights.py    Claude clip picker (structured output, windows, snapping, dedupe)
   render.py        ffmpeg 9:16 layouts + word-by-word ASS captions
   publish/         manual export, YouTube API (add aggregators here)
+  live/            live watcher: rolling recorder, Twitch chat reader, spike/loudness detectors
   pipeline.py      analyze → render → publish steps
   worker.py        SQLite job queue, retries, discovery timer
   web/             FastAPI dashboard

@@ -60,7 +60,7 @@
     {% for c in creators %}
     <details class="creator">
       <summary><span class="pill {{ 'ok' if c.can_publish else 'warn' }}">{{ c.rights }}</span> <b>{{ c.name }}</b>
-        <span class="muted small">{{ c.platform }}{% if c.cpm_usd %} · ${{ '%.2f'|format(c.cpm_usd) }}/1k{% endif %}{% if not c.active %} · paused{% endif %}</span></summary>
+        {% if c.live_clip %}<span title="live clipping on">🔴</span>{% endif %} <span class="muted small">{{ c.platform }}{% if c.cpm_usd %} · ${{ '%.2f'|format(c.cpm_usd) }}/1k{% endif %}{% if not c.active %} · paused{% endif %}</span></summary>
       <form method="post" action="/creators/{{ c.id }}" class="stack small">
         <label>Rights <select name="rights">{% for r in RIGHTS_ALL %}<option {% if r==c.rights %}selected{% endif %}>{{ r }}</option>{% endfor %}</select></label>
         <label>Channel ref <input name="channel_ref" value="{{ c.channel_ref }}"></label>
@@ -70,6 +70,7 @@
         <label>Default layout <select name="default_layout">{% for l in LAYOUTS %}<option {% if l==c.default_layout %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
         <label>Facecam rect x,y,w,h (0-1, for stack) <input name="facecam_rect" value="{{ c.facecam_rect }}" placeholder="0.72,0.66,0.27,0.32"></label>
         <label class="inline"><input type="checkbox" name="active" {% if c.active %}checked{% endif %}> active</label>
+        <label class="inline" title="Record this creator while live and auto-clip big moments"><input type="checkbox" name="live_clip" {% if c.live_clip %}checked{% endif %}> 🔴 live clipping</label>
         <div class="row"><button class="sm">Save</button><button class="sm ghost" name="action" value="delete" onclick="return confirm('Remove creator?')">Remove</button></div>
       </form>
     </details>
@@ -86,6 +87,7 @@
         <label>Campaign rules <textarea name="campaign_rules" rows="2" placeholder="tag @creator, min 15s, no music…"></textarea></label>
         <label>Default layout <select name="default_layout">{% for l in LAYOUTS %}<option>{{ l }}</option>{% endfor %}</select></label>
         <label>Facecam rect (stack layout) <input name="facecam_rect" placeholder="0.72,0.66,0.27,0.32"></label>
+        <label class="inline"><input type="checkbox" name="live_clip"> 🔴 live clipping (record while live)</label>
         <button class="sm">Add</button>
       </form>
     </details>

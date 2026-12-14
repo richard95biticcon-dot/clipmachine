@@ -4,6 +4,7 @@ Niche ──< Creator          (who we clip, and the rights we hold to do it)
   │   ──< Account          (our pages: one angle per account, per platform)
   │   ──< Source ──< Clip ──< Post
 Job: background work queue (discover, analyze, render, publish).
+LiveEvent: a moment during a live stream (chat spike, loud moment, "clip that" press) to capture.
 """
 from __future__ import annotations
 
@@ -55,6 +56,7 @@ class Creator(SQLModel, table=True):
     # Facecam rectangle for the "stack" layout, as fractions "x,y,w,h" of the frame.
     facecam_rect: str = ""
     default_layout: str = "blur"
+    live_clip: bool = False  # record + auto-clip this creator while they are live
     active: bool = True
     created_at: datetime = Field(default_factory=utcnow)
 
@@ -87,7 +89,7 @@ class Source(SQLModel, table=True):
     creator_id: Optional[int] = Field(default=None, foreign_key="creator.id")
     url: str = Field(index=True)
     platform: str = "youtube"
-    kind: str = "vod"  # vod | live | upload | clip
+    kind: str = "vod"  # vod | live | offline | upload | clip | capture (piece of a live stream)
     title: str = ""
     channel: str = ""
     thumbnail: str = ""
@@ -153,6 +155,7 @@ class Job(SQLModel, table=True):
     kind: str  # discover | analyze_source | render_clip | publish_post
     ref_id: int = 0
     status: str = "pending"  # pending | running | done | failed
+    priority: int = 0  # live clips jump the queue (see worker.LIVE_PRIORITY)
     attempts: int = 0
     error: str = ""
     run_after: datetime = Field(default_factory=utcnow)
@@ -160,7 +163,48 @@ class Job(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class LiveEvent(SQLModel, table=True):
+    """A moment in a live stream to capture: detected automatically or requested with "Clip that"."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    source_id: int = Field(foreign_key="source.id", index=True)  # the live Source
+    kind: str = "manual"  # chat_spike | loudness | manual
+    at: datetime = Field(default_factory=utcnow)  # when the moment happened
+    pre_roll: float = 45.0  # seconds kept before `at`
+    post_roll: float = 15.0  # seconds kept after `at`
+    score: float = 0.0
+    detail: str = ""
+    # requested -> captured | failed | merged
+    status: str = "requested"
+    capture_source_id: Optional[int] = None
+    error: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 _engine = None
+
+
+def _sqlite_add_missing_columns(eng) -> None:
+    """Tiny forward-only migration: add columns that newer code defines to older SQLite DBs."""
+    from sqlalchemy import Boolean, Float, Integer, inspect, text
+
+    insp = inspect(eng)
+    with eng.begin() as conn:
+        for table in SQLModel.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            existing = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in existing:
+                    continue
+                ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col.type.compile(dialect=eng.dialect)}'
+                default = col.default.arg if col.default is not None and not callable(col.default.arg) else None
+                if default is None and not col.nullable:
+                    default = 0 if isinstance(col.type, (Boolean, Integer, Float)) else ""
+                if default is not None:
+                    lit = int(default) if isinstance(default, bool) else default
+                    ddl += f" NOT NULL DEFAULT {lit!r}" if not isinstance(lit, str) else f" NOT NULL DEFAULT '{lit}'"
+                conn.execute(text(ddl))
 
 
 def engine():
@@ -172,6 +216,8 @@ def engine():
             connect_args={"check_same_thread": False, "timeout": 30} if settings.db_url.startswith("sqlite") else {},
         )
         SQLModel.metadata.create_all(_engine)
+        if settings.db_url.startswith("sqlite"):
+            _sqlite_add_missing_columns(_engine)
     return _engine
 
 
@@ -179,7 +225,7 @@ def session() -> Session:
     return Session(engine(), expire_on_commit=False)
 
 
-def enqueue(kind: str, ref_id: int = 0, run_after: datetime | None = None) -> Job:
+def enqueue(kind: str, ref_id: int = 0, run_after: datetime | None = None, priority: int = 0) -> Job:
     """Add a job unless an identical one is already pending/running."""
     with session() as s:
         existing = s.exec(
@@ -187,7 +233,7 @@ def enqueue(kind: str, ref_id: int = 0, run_after: datetime | None = None) -> Jo
         ).first()
         if existing:
             return existing
-        job = Job(kind=kind, ref_id=ref_id, run_after=run_after or utcnow())
+        job = Job(kind=kind, ref_id=ref_id, run_after=run_after or utcnow(), priority=priority)
         s.add(job)
         s.commit()
         s.refresh(job)

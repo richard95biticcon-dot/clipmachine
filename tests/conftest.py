@@ -10,6 +10,7 @@ import pytest
 _TMP = tempfile.mkdtemp(prefix="clipmachine-test-")
 os.environ["CM_DATA_DIR"] = _TMP
 os.environ["CM_RUN_WORKER"] = "0"
+os.environ["CM_RUN_LIVE"] = "0"
 os.environ.setdefault("CM_MIN_CLIP_SECONDS", "3")
 
 

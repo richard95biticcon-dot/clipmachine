@@ -110,7 +110,7 @@ server-side refusal fallback), optional faster-whisper.
 - [x] Tests: units, end-to-end render/export, rights gate, web pages
 
 ### Phase 2: next (in priority order)
-1. **Real-time live clipping**: rolling recorder on live streams (streamlink) plus a Twitch chat-velocity monitor, so a clip is up minutes after the moment. On stream niches the first clip posted takes most of the views.
+1. ~~**Real-time live clipping**~~ **built**: rolling recorder, Twitch chat-spike + loudness detection, "Clip that" buttons, priority lane, browser alerts. Next for live: Kick chat (Pusher websocket) and YouTube live chat as extra spike sources, and viewer-made Twitch clips as live triggers.
 2. **Aggregator publisher** (TikTok + IG one-click), or our own TikTok/Meta app audits.
 3. **Kick discovery** via the Kick public API (Kick URLs already work for analysis).
 4. **Performance loop**: pull views per post (YouTube Analytics, aggregator stats), then feed the best clips back into the niche playbook as examples for the picker.

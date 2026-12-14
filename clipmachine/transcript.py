@@ -5,6 +5,7 @@ import html
 import json
 import logging
 import re
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -77,8 +78,12 @@ def parse_json3(data: dict[str, Any]) -> list[Word]:
     return cleaned
 
 
+_whisper_models: dict = {}
+_whisper_lock = threading.Lock()
+
+
 def whisper_transcribe(audio: Path, model_size: str = "small", device: str = "auto") -> list[Word]:
-    """Local transcription with faster-whisper (optional dependency)."""
+    """Local transcription with faster-whisper (optional dependency). The model is loaded once."""
     try:
         from faster_whisper import WhisperModel  # type: ignore
     except ImportError as e:  # pragma: no cover - optional
@@ -86,7 +91,11 @@ def whisper_transcribe(audio: Path, model_size: str = "small", device: str = "au
             "No platform captions for this video and faster-whisper is not installed. "
             "Run: pip install faster-whisper"
         ) from e
-    model = WhisperModel(model_size, device=device, compute_type="auto")
+    with _whisper_lock:
+        key = (model_size, device)
+        if key not in _whisper_models:
+            _whisper_models[key] = WhisperModel(model_size, device=device, compute_type="auto")
+        model = _whisper_models[key]
     segments, _info = model.transcribe(str(audio), word_timestamps=True, vad_filter=True)
     words: list[Word] = []
     for seg in segments:

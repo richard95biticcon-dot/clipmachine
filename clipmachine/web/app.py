@@ -16,8 +16,8 @@ from fastapi.templating import Jinja2Templates
 from sqlmodel import func, select
 
 from ..config import settings
-from ..db import (LAYOUTS, PUBLISH_PLATFORMS, RIGHTS, RIGHTS_ALL, Account, Clip, Creator, Job, Niche, Post, Source,
-                  engine, enqueue, session, utcnow)
+from ..db import (LAYOUTS, PUBLISH_PLATFORMS, RIGHTS, RIGHTS_ALL, Account, Clip, Creator, Job, LiveEvent, Niche,
+                  Post, Source, engine, enqueue, session, utcnow)
 from ..presets import PRESETS
 from ..publish import PUBLISHERS
 from ..transcript import fmt_ts, parse_ts
@@ -29,13 +29,17 @@ HERE = Path(__file__).parent
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     engine()
-    stop = None
+    stops = []
     if os.environ.get("CM_RUN_WORKER", "1") != "0":
         from ..worker import start_background
 
-        stop = start_background()
+        stops.append(start_background())
+    if os.environ.get("CM_RUN_LIVE", "1") != "0":
+        from ..live.manager import start_background as start_live
+
+        stops.append(start_live())
     yield
-    if stop:
+    for stop in stops:
         stop.set()
 
 
@@ -138,6 +142,7 @@ def niche_page(request: Request, niche_id: int, show: str = "active"):
         creators = s.exec(select(Creator).where(Creator.niche_id == niche_id).order_by(Creator.cpm_usd.desc())).all()
         accounts = s.exec(select(Account).where(Account.niche_id == niche_id)).all()
         q = select(Source).where(Source.niche_id == niche_id)
+        q = q.where(Source.kind != "capture")
         if show == "active":
             q = q.where(Source.status != "skipped")
         sources = s.exec(q.order_by(Source.kind != "live", Source.created_at.desc()).limit(150)).all()
@@ -176,6 +181,7 @@ async def add_creator(request: Request, niche_id: int):
             rights=f.get("rights", "unverified"), campaign_url=f.get("campaign_url", ""),
             cpm_usd=float(f.get("cpm_usd") or 0), campaign_rules=f.get("campaign_rules", ""),
             default_layout=f.get("default_layout", "blur"), facecam_rect=f.get("facecam_rect", ""),
+            live_clip=f.get("live_clip") == "on",
         ))
         s.commit()
     return _back(request)
@@ -195,6 +201,7 @@ async def update_creator(request: Request, creator_id: int):
             if "cpm_usd" in f:
                 c.cpm_usd = float(f["cpm_usd"] or 0)
             c.active = f.get("active", "on") == "on"
+            c.live_clip = f.get("live_clip") == "on"
             s.add(c)
         s.commit()
     return _back(request)
@@ -481,6 +488,58 @@ def retry_job(request: Request, job_id: int):
         s.add(j)
         s.commit()
     return _back(request, "/jobs")
+
+
+# --- Live clipping -------------------------------------------------------------------
+
+
+def _live_clips(limit: int = 30) -> list[dict]:
+    with session() as s:
+        caps = s.exec(select(Source).where(Source.kind == "capture").order_by(Source.id.desc()).limit(limit)).all()
+        clips = s.exec(select(Clip).where(Clip.source_id.in_([c.id for c in caps]))).all() if caps else []
+    by_src = {c.source_id: c for c in clips}
+    out = []
+    for cap in caps:
+        clip = by_src.get(cap.id)
+        out.append({
+            "source_id": cap.id, "title": cap.title, "trigger": cap.meta.get("detail", ""), "kind": cap.meta.get("trigger_kind", ""),
+            "source_status": cap.status, "error": cap.error, "clip_id": clip.id if clip else None,
+            "clip_status": clip.status if clip else None, "clip_title": clip.title if clip else "",
+            "created": cap.created_at.isoformat(),
+        })
+    return out
+
+
+@app.get("/live")
+def live_page(request: Request):
+    from ..live.manager import read_status
+
+    with session() as s:
+        watch = s.exec(select(Creator).where(Creator.live_clip == True)).all()  # noqa: E712
+        events = s.exec(select(LiveEvent).order_by(LiveEvent.id.desc()).limit(25)).all()
+        live_srcs = {x.id: x for x in s.exec(select(Source).where(Source.id.in_([e.source_id for e in events]))).all()} if events else {}
+    return templates.TemplateResponse(request, "live.html", {
+        "status": read_status(), "watch": watch, "events": events, "live_srcs": live_srcs, "clips": _live_clips(),
+        "max_streams": os.environ.get("CM_LIVE_MAX_STREAMS", "3"),
+    })
+
+
+@app.get("/api/live")
+def api_live():
+    from ..live.manager import read_status
+
+    return {"status": read_status(), "clips": _live_clips(15)}
+
+
+@app.post("/live/{source_id}/clip")
+async def clip_that(request: Request, source_id: int):
+    f = await _form(request)
+    seconds = max(10.0, min(180.0, float(f.get("seconds") or 60)))
+    with session() as s:
+        s.add(LiveEvent(source_id=source_id, kind="manual", at=utcnow(), pre_roll=seconds, post_roll=3.0,
+                        score=100, detail=f"manual: last {int(seconds)}s"))
+        s.commit()
+    return _back(request, "/live")
 
 
 @app.get("/api/status")

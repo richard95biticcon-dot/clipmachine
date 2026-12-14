@@ -14,11 +14,12 @@ from .config import settings
 from .db import RIGHTS, Account, Clip, Creator, Niche, Post, Source, enqueue, session, utcnow
 from .ingest import download_audio, download_section, fetch_info, platform_transcript
 from .render import RenderSpec, probe, render
-from .signals import audio_energy, energy_peaks, heatmap_peaks
+from .signals import Peak, audio_energy, energy_peaks, heatmap_peaks
 from .transcript import Word, load_words, save_words, whisper_transcribe
 
 log = logging.getLogger(__name__)
 LIVE_RECHECK = timedelta(minutes=20)
+LIVE_PRIORITY = 10
 
 
 def is_local(url: str) -> bool:
@@ -59,6 +60,8 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
         creator = s.get(Creator, src.creator_id) if src.creator_id else None
     src.status, src.error = "analyzing", ""
     _save(src)
+    if src.kind == "capture":
+        return analyze_capture(src, niche, creator, picker)
 
     wd = work_dir(src.id)
     words_path = wd / "words.json"
@@ -128,6 +131,66 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
         s.add(src)
         s.commit()
     return len(cands)
+
+
+def analyze_capture(src: Source, niche: Optional[Niche], creator: Optional[Creator], picker=highlights.pick_clips) -> int:
+    """A ~1 minute piece of a live stream around a detected moment: trim it to the best clip.
+
+    With a transcript (faster-whisper) Claude picks the exact cut and writes the hook. Without one,
+    the moment is kept as a raw clip around the trigger so nothing is lost; trim it on the review page.
+    """
+    path = local_path(src.url)
+    meta = src.meta
+    duration = float(probe(path)["format"]["duration"])
+    trig = float(meta.get("trigger_offset", max(0.0, duration - 20)))
+    src.duration = duration
+    words_path = work_dir(src.id) / "words.json"
+    words = load_words(words_path)
+    if not words:
+        try:
+            words = whisper_transcribe(path, settings.whisper_model, settings.whisper_device)
+            save_words(words, words_path)
+        except RuntimeError as e:
+            log.warning("live capture %s without transcript: %s", src.id, e)
+
+    cands: list[highlights.Candidate] = []
+    if words:
+        try:
+            cands = picker(highlights.PickRequest(
+                words=words, source_title=src.title, creator=creator.name if creator else src.channel,
+                niche_name=niche.name if niche else "", niche_style=niche.style_prompt if niche else "",
+                campaign_rules=creator.campaign_rules if creator else "",
+                peaks=[Peak(max(0.0, trig - 6), trig + 6, 1.0, f"live trigger: {meta.get('detail', '')}")],
+                max_clips=1, min_seconds=min(10, settings.min_clip_seconds),
+                max_seconds=min(60, settings.max_clip_seconds),
+            ))
+        except Exception as e:  # never lose a live moment because the picker failed
+            log.warning("picker failed on live capture %s: %s", src.id, e)
+    default_tags = " ".join(t.strip().lstrip("#") for t in (niche.default_hashtags if niche else "").replace(",", " ").split())
+    if cands:
+        c = cands[0]
+        clip = Clip(source_id=src.id, start=c.start, end=c.end, title=c.title, hook=c.hook, reason=c.reason,
+                    context_note=c.context_note, transcript=c.transcript, score=c.score, origin="live",
+                    layout=creator.default_layout if creator else "blur", caption_text=c.caption,
+                    hashtags=" ".join(dict.fromkeys(c.hashtags + default_tags.split())))
+    else:
+        start, end = max(0.0, trig - 25), min(duration, trig + 15)
+        name = creator.name if creator else (src.channel or "Live")
+        clip = Clip(source_id=src.id, start=start, end=end, title=f"{name} live moment", hook="",
+                    reason=f"Live trigger: {meta.get('detail', '')} (raw cut: trim it before posting)",
+                    score=60, origin="live", layout=creator.default_layout if creator else "blur",
+                    captions=bool(words), hashtags=default_tags)
+    auto = bool(meta.get("auto_render"))
+    clip.status = "approved" if auto else "suggested"
+    with session() as s:
+        s.add(clip)
+        src.status = "ready"
+        s.add(src)
+        s.commit()
+        s.refresh(clip)
+    if auto:
+        enqueue("render_clip", clip.id, priority=LIVE_PRIORITY)
+    return 1
 
 
 # --- 2. Render ------------------------------------------------------------------

@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Live · Clip Machine{% endblock %}
+{% block body %}
+<section class="row between">
+  <div>
+    <h1>🔴 Live clipping</h1>
+    <p class="muted small">
+      {% if status.running %}<span class="pill ok">● watcher running</span>{% else %}<span class="pill warn">watcher not running</span> start the app with <code>python -m clipmachine serve</code>{% endif %}
+      · recording {{ status.sessions|length }} / {{ status.max_streams or max_streams }} streams · live check every 2 min
+    </p>
+  </div>
+  <button class="ghost" id="alerts" onclick="enableAlerts()">🔔 Enable alerts</button>
+</section>
+
+{% if not watch %}
+<div class="card hint">Nobody is set up for live clipping yet. Open a niche → Watchlist → a creator → tick <b>🔴 live clipping</b>.
+  Only creators with rights <code>campaign</code> / <code>permission</code> / <code>own</code> are recorded.</div>
+{% endif %}
+
+<h2>Recording now</h2>
+<div class="grid wide">
+  {% for s in status.sessions %}
+  <div class="card live-card">
+    <div class="row between"><b>{{ s.creator }}</b><span class="pill live">● LIVE</span></div>
+    <div class="small trunc"><a href="{{ s.url }}" target="_blank" rel="noopener">{{ s.title or s.url }}</a></div>
+    <div class="muted small">{{ s.platform }} · recording {{ (s.recording_for // 60) }}m · {{ (s.buffer_seconds // 60) }}m buffered</div>
+    {% if s.chat %}
+      <div class="small">Chat: {% if s.chat.connected %}<span class="ok-t">connected</span>{% else %}<span class="err">connecting…</span>{% endif %}
+        · {{ s.chat.rate }} msgs/10s (normal {{ s.chat.normal }})</div>
+    {% else %}<div class="muted small">No chat feed (moments come from loud audio + your button)</div>{% endif %}
+    {% for t in s.last_triggers %}<div class="small muted">⚡ {{ t }}</div>{% endfor %}
+    <div class="row" style="margin-top:8px">
+      {% for sec in (30, 60, 90) %}
+      <form method="post" action="/live/{{ s.source_id }}/clip"><input type="hidden" name="seconds" value="{{ sec }}"><button class="sm">✂ Clip last {{ sec }}s</button></form>
+      {% endfor %}
+    </div>
+  </div>
+  {% else %}
+  <div class="card muted">No watched creator is live right now.</div>
+  {% endfor %}
+</div>
+
+<div class="cols">
+  <div>
+    <h2>Live clips</h2>
+    <table class="card">
+      <tr><th>Moment</th><th>Trigger</th><th>Status</th><th></th></tr>
+      {% for c in clips %}
+      <tr>
+        <td><a href="/sources/{{ c.source_id }}">{{ c.clip_title or c.title }}</a></td>
+        <td class="small muted trunc">{{ c.trigger }}</td>
+        <td><span class="st {{ c.clip_status or c.source_status }}">{{ c.clip_status or c.source_status }}</span>{% if c.error %}<div class="err small trunc">{{ c.error }}</div>{% endif %}</td>
+        <td>{% if c.clip_status == 'rendered' %}<a class="btn sm" href="/queue#clip{{ c.clip_id }}">→ Publish</a>{% endif %}</td>
+      </tr>
+      {% else %}<tr><td colspan="4" class="muted">Clips from live moments show up here.</td></tr>{% endfor %}
+    </table>
+  </div>
+  <aside>
+    <h2>Watching</h2>
+    <div class="card">
+      {% for c in watch %}
+        <div class="small"><span class="pill {{ 'ok' if c.can_publish else 'warn' }}">{{ c.rights }}</span> <b>{{ c.name }}</b> <span class="muted">{{ c.platform }}{% if not c.can_publish %} · not recorded (no rights){% endif %}</span></div>
+      {% else %}<div class="muted small">Nobody.</div>{% endfor %}
+    </div>
+    <h2>Recent moments</h2>
+    <div class="card small">
+      {% for e in events %}{% set src = live_srcs.get(e.source_id) %}
+        <div>{{ e.at|ago }} · <b>{{ e.kind }}</b> · {{ src.channel if src else '' }} · <span class="st {{ e.status }}">{{ e.status }}</span>
+          <div class="muted trunc">{{ e.detail }}{% if e.error %} · <span class="err">{{ e.error }}</span>{% endif %}</div></div>
+      {% else %}<div class="muted">None yet.</div>{% endfor %}
+    </div>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  const seen = new Set({{ clips|selectattr('clip_status', 'equalto', 'rendered')|map(attribute='clip_id')|list|tojson }});
+  let sessions = {{ status.sessions|length }};
+  function enableAlerts() {
+    if (!('Notification' in window)) return alert('This browser does not support notifications');
+    Notification.requestPermission().then(p => { document.getElementById('alerts').textContent = p === 'granted' ? '🔔 Alerts on' : '🔕 Alerts blocked'; });
+  }
+  if ('Notification' in window && Notification.permission === 'granted') document.getElementById('alerts').textContent = '🔔 Alerts on';
+  async function pollLive() {
+    try {
+      const r = await fetch('/api/live'); const d = await r.json();
+      let changed = d.status.sessions.length !== sessions;
+      for (const c of d.clips) {
+        if (c.clip_status === 'rendered' && !seen.has(c.clip_id)) {
+          seen.add(c.clip_id); changed = true;
+          if ('Notification' in window && Notification.permission === 'granted') {
+            const n = new Notification('✂ Live clip ready', { body: c.clip_title || c.title });
+            n.onclick = () => { window.focus(); location.href = '/queue#clip' + c.clip_id; };
+          }
+        }
+      }
+      if (changed && !document.activeElement.closest('form')) location.reload();
+    } catch (e) {}
+  }
+  setInterval(pollLive, 4000);
+</script>
+{% endblock %}

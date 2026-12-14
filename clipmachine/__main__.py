@@ -14,7 +14,9 @@ def main() -> None:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--no-worker", action="store_true", help="run the worker separately")
+    s.add_argument("--no-live", action="store_true", help="run the live watcher separately")
     sub.add_parser("worker", help="background worker only")
+    sub.add_parser("live", help="live watcher/recorder only (if not running inside serve)")
     d = sub.add_parser("discover", help="run discovery for all niches now")
     d.add_argument("--niche", type=int)
     a = sub.add_parser("analyze", help="analyze a source id synchronously")
@@ -29,11 +31,24 @@ def main() -> None:
 
         if args.no_worker:
             os.environ["CM_RUN_WORKER"] = "0"
+        if args.no_live:
+            os.environ["CM_RUN_LIVE"] = "0"
         uvicorn.run("clipmachine.web.app:app", host=args.host, port=args.port)
     elif args.cmd == "worker":
+        import threading
+
         from .worker import loop
 
+        threading.Thread(target=loop, kwargs={"fast_lane": True}, daemon=True).start()
         loop()
+    elif args.cmd == "live":
+        import threading
+
+        from .db import engine
+        from .live.manager import LiveManager
+
+        engine()
+        LiveManager().run(threading.Event())
     elif args.cmd == "discover":
         from .discovery import discover_all, discover_niche
 
