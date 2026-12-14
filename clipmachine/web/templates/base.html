@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Clip Machine{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">✂ Clip Machine</a>
+  <nav>
+    <a href="/">Niches</a>
+    <a href="/queue">Publish queue</a>
+    <a href="/posts">Posts</a>
+    <a href="/jobs">Jobs</a>
+  </nav>
+  <span id="jobstatus" class="muted small"></span>
+</header>
+<main>{% block body %}{% endblock %}</main>
+<script>
+  async function poll() {
+    try {
+      const r = await fetch('/api/status'); const s = await r.json();
+      document.getElementById('jobstatus').textContent =
+        s.pending_jobs ? `⚙ ${s.pending_jobs} job(s) queued` + (s.running.length ? ` · running ${s.running.join(', ')}` : '') : '● idle';
+    } catch (e) {}
+  }
+  poll(); setInterval(poll, 4000);
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

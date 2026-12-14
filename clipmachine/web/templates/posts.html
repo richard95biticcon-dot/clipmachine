@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Posts · Clip Machine{% endblock %}
+{% block body %}
+<h1>Posts</h1>
+<p class="muted">Exported posts: download the video + caption, post from the account, then paste the live URL here (campaigns pay on submitted URLs).</p>
+<table class="card">
+  <tr><th>#</th><th>Clip</th><th>Account</th><th>Status</th><th>Package / link</th><th>Views</th><th></th></tr>
+  {% for p in posts %}{% set c = clips.get(p.clip_id) %}{% set a = accounts.get(p.account_id) %}
+  <tr>
+    <td>{{ p.id }}</td>
+    <td class="trunc">{{ c.title if c else p.clip_id }}</td>
+    <td>{{ a.platform if a else '' }} {{ a.handle if a else '' }}</td>
+    <td><span class="st {{ p.status }}">{{ p.status }}</span>{% if p.error %}<div class="err small trunc">{{ p.error }}</div>{% endif %}</td>
+    <td class="small">
+      {% if p.id in exports %}<a href="{{ exports[p.id] }}.mp4" download>video</a> · <a href="{{ exports[p.id] }}.txt" target="_blank">caption</a>{% endif %}
+      {% if p.external_url %} <a href="{{ p.external_url }}" target="_blank">live post ↗</a>{% endif %}
+    </td>
+    <td>{{ p.views or '' }}</td>
+    <td>
+      <form method="post" action="/posts/{{ p.id }}" class="row small">
+        {% if p.status in ('exported','posted') %}<input name="external_url" placeholder="paste live URL" value="{{ p.external_url }}"><input name="views" type="number" placeholder="views" style="width:6em">{% endif %}
+        {% if p.status == 'failed' %}<button class="sm" name="action" value="retry">Retry</button>{% else %}<button class="sm ghost">Save</button>{% endif %}
+      </form>
+    </td>
+  </tr>
+  {% else %}<tr><td colspan="7" class="muted">No posts yet.</td></tr>{% endfor %}
+</table>
+{% endblock %}

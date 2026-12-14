@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Jobs · Clip Machine{% endblock %}
+{% block body %}
+<h1>Jobs</h1>
+<table class="card">
+  <tr><th>#</th><th>Kind</th><th>Ref</th><th>Status</th><th>Tries</th><th>Result / error</th><th>Updated</th><th></th></tr>
+  {% for j in jobs %}
+  <tr><td>{{ j.id }}</td><td>{{ j.kind }}</td><td>{{ j.ref_id }}</td><td><span class="st {{ j.status }}">{{ j.status }}</span></td>
+    <td>{{ j.attempts }}</td><td class="small trunc" title="{{ j.error }}">{{ j.error }}</td><td class="small muted">{{ j.updated_at|ago }}</td>
+    <td>{% if j.status == 'failed' %}<form method="post" action="/jobs/{{ j.id }}/retry"><button class="sm">Retry</button></form>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="8" class="muted">No jobs.</td></tr>{% endfor %}
+</table>
+{% endblock %}

@@ -1,0 +1,221 @@
+"""The three heavy steps: analyze a source, render a clip, publish a post."""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import timedelta
+from pathlib import Path
+from typing import Optional
+
+from sqlmodel import func, select
+
+from . import highlights
+from .config import settings
+from .db import RIGHTS, Account, Clip, Creator, Niche, Post, Source, enqueue, session, utcnow
+from .ingest import download_audio, download_section, fetch_info, platform_transcript
+from .render import RenderSpec, probe, render
+from .signals import audio_energy, energy_peaks, heatmap_peaks
+from .transcript import Word, load_words, save_words, whisper_transcribe
+
+log = logging.getLogger(__name__)
+LIVE_RECHECK = timedelta(minutes=20)
+
+
+def is_local(url: str) -> bool:
+    return url.startswith("file://") or url.startswith("/")
+
+
+def local_path(url: str) -> Path:
+    return Path(url.removeprefix("file://"))
+
+
+def work_dir(source_id: int) -> Path:
+    d = settings.work_dir / f"source_{source_id}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _save(obj) -> None:
+    with session() as s:
+        s.add(obj)
+        s.commit()
+
+
+def source_rights(src: Source, creator: Optional[Creator]) -> str:
+    if creator:
+        return creator.rights
+    return src.meta.get("rights", "unverified")
+
+
+# --- 1. Analyze -----------------------------------------------------------------
+
+
+def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
+    with session() as s:
+        src = s.get(Source, source_id)
+        if src is None:
+            raise ValueError(f"source {source_id} not found")
+        niche = s.get(Niche, src.niche_id)
+        creator = s.get(Creator, src.creator_id) if src.creator_id else None
+    src.status, src.error = "analyzing", ""
+    _save(src)
+
+    wd = work_dir(src.id)
+    words_path = wd / "words.json"
+    words: list[Word] = load_words(words_path)
+    meta = src.meta
+    heatmap: list[dict] = meta.get("heatmap", [])
+    peaks = []
+
+    if is_local(src.url):
+        path = local_path(src.url)
+        src.duration = float(probe(path)["format"]["duration"])
+        src.title = src.title or path.stem
+        if not words:
+            words = whisper_transcribe(path, settings.whisper_model, settings.whisper_device)
+        peaks += energy_peaks(audio_energy(path))
+    else:
+        info = fetch_info(src.url)
+        if info.is_live:
+            src.status, src.kind = "live_wait", "live"
+            _save(src)
+            enqueue("analyze_source", src.id, run_after=utcnow() + LIVE_RECHECK)
+            log.info("source %s is still live; re-checking in %s", src.id, LIVE_RECHECK)
+            return 0
+        heatmap = info.heatmap
+        src.title = src.title or info.title
+        src.channel = src.channel or info.channel
+        src.thumbnail = src.thumbnail or info.thumbnail
+        src.duration = info.duration or src.duration
+        src.platform = info.platform if src.platform in ("", "other") else src.platform
+        meta.update(heatmap=heatmap, chapters=info.chapters, **{k: v for k, v in info.raw.items() if v is not None})
+        src.meta_json = json.dumps(meta)
+        _save(src)
+        if not words:
+            words = platform_transcript(info)
+        if not words:
+            audio = download_audio(src.url, wd)
+            words = whisper_transcribe(audio, settings.whisper_model, settings.whisper_device)
+            peaks += energy_peaks(audio_energy(audio))
+        peaks += heatmap_peaks(heatmap)
+    save_words(words, words_path)
+
+    cands = picker(
+        highlights.PickRequest(
+            words=words,
+            source_title=src.title,
+            creator=creator.name if creator else src.channel,
+            niche_name=niche.name if niche else "",
+            niche_style=niche.style_prompt if niche else "",
+            campaign_rules=creator.campaign_rules if creator else "",
+            peaks=peaks,
+            heatmap=heatmap,
+            max_clips=settings.candidates_per_source,
+            min_seconds=settings.min_clip_seconds,
+            max_seconds=settings.max_clip_seconds,
+        )
+    )
+    default_tags = [t.strip().lstrip("#") for t in (niche.default_hashtags if niche else "").replace(",", " ").split() if t.strip()]
+    with session() as s:
+        for c in cands:
+            s.add(Clip(
+                source_id=src.id, start=c.start, end=c.end, title=c.title, hook=c.hook, reason=c.reason,
+                context_note=c.context_note, transcript=c.transcript, score=c.score, origin="ai",
+                layout=creator.default_layout if creator else "blur",
+                caption_text=c.caption, hashtags=" ".join(dict.fromkeys(c.hashtags + default_tags)),
+            ))
+        src.status = "ready"
+        s.add(src)
+        s.commit()
+    return len(cands)
+
+
+# --- 2. Render ------------------------------------------------------------------
+
+
+def render_clip(clip_id: int) -> Path:
+    with session() as s:
+        clip = s.get(Clip, clip_id)
+        if clip is None:
+            raise ValueError(f"clip {clip_id} not found")
+        src = s.get(Source, clip.source_id)
+        creator = s.get(Creator, src.creator_id) if src.creator_id else None
+    clip.status, clip.error = "rendering", ""
+    _save(clip)
+
+    wd = work_dir(src.id)
+    all_words = load_words(wd / "words.json")
+    if is_local(src.url):
+        input_path, offset = local_path(src.url), 0.0
+    else:
+        pad = 2.0
+        sec_start = max(0.0, clip.start - pad)
+        input_path = download_section(src.url, sec_start, clip.end + pad, wd / f"clip{clip.id}_section.mp4")
+        offset = sec_start
+    words = [Word(w.start - offset, w.end - offset, w.text) for w in all_words if w.end > clip.start and w.start < clip.end]
+    if clip.captions and not words:
+        try:  # no transcript for this source yet (e.g. a Twitch community clip): transcribe just this piece
+            words = whisper_transcribe(input_path, settings.whisper_model, settings.whisper_device)
+            words = [w for w in words if w.end > clip.start - offset and w.start < clip.end - offset]
+        except RuntimeError as e:
+            log.warning("rendering clip %s without captions: %s", clip.id, e)
+
+    out = settings.renders_dir / f"clip_{clip.id}.mp4"
+    render(RenderSpec(
+        input_path=input_path, output_path=out, start=clip.start - offset, end=clip.end - offset, words=words,
+        hook=clip.hook, layout=clip.layout, crop_x=clip.crop_x,
+        facecam_rect=creator.facecam_rect if creator else "", captions=clip.captions,
+    ))
+    clip.render_path, clip.status = str(out), "rendered"
+    _save(clip)
+    return out
+
+
+# --- 3. Publish -----------------------------------------------------------------
+
+
+def posted_last_24h(account_id: int) -> int:
+    with session() as s:
+        return s.exec(
+            select(func.count()).select_from(Post).where(
+                Post.account_id == account_id, Post.status.in_(("posted", "exported")),
+                Post.posted_at >= utcnow() - timedelta(hours=24),
+            )
+        ).one()
+
+
+def publish_post(post_id: int) -> str:
+    from .publish import get_publisher
+
+    with session() as s:
+        post = s.get(Post, post_id)
+        clip = s.get(Clip, post.clip_id)
+        account = s.get(Account, post.account_id)
+        src = s.get(Source, clip.source_id)
+        creator = s.get(Creator, src.creator_id) if src.creator_id else None
+        niche = s.get(Niche, account.niche_id)
+
+    rights = source_rights(src, creator)
+    if rights not in RIGHTS:
+        raise PermissionError(
+            f"No clipping rights recorded for this creator ({rights}). Mark the creator as campaign/permission/own first."
+        )
+    if clip.status != "rendered" or not Path(clip.render_path).exists():
+        raise RuntimeError("clip is not rendered yet")
+    if posted_last_24h(account.id) >= account.daily_cap:
+        enqueue("publish_post", post.id, run_after=utcnow() + timedelta(hours=1))
+        post.status = "queued"
+        post.error = f"daily cap {account.daily_cap} reached; retrying in 1h"
+        _save(post)
+        return "deferred"
+
+    tags = list(dict.fromkeys(t.lstrip("#") for t in (clip.hashtags + " " + (niche.default_hashtags if niche else "")).replace(",", " ").split() if t))
+    credit = f"🎥 {creator.name}" if creator else (f"🎥 {src.channel}" if src.channel else "")
+    description = "\n\n".join(x for x in (clip.caption_text, clip.context_note, credit) if x)
+    post.status = "publishing"
+    _save(post)
+    result = get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags)
+    post.status, post.external_url, post.error = result.status, result.external_url, ""
+    post.posted_at = utcnow()
+    _save(post)
+    return result.status

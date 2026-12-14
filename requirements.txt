@@ -1,0 +1,15 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sqlmodel>=0.0.22
+jinja2>=3.1
+python-multipart>=0.0.9
+yt-dlp>=2026.12.12
+anthropic>=2.20
+google-api-python-client>=2.150
+google-auth-oauthlib>=1.2
+requests>=2.32
+numpy>=2.0
+pydantic>=2.8
+# Optional: local transcription when a video has no platform captions (Twitch/Kick VODs).
+# Needs a GPU to keep up with multi-hour VODs; on CPU use model "small" or "base".
+# faster-whisper>=1.1

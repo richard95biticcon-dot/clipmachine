@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Publish queue · Clip Machine{% endblock %}
+{% block body %}
+<h1>Publish queue</h1>
+<p class="muted">Approved clips render here automatically. Pick the pages, hit publish. API accounts upload directly; manual accounts get an export package (video + caption) on the Posts page.</p>
+<div class="grid wide">
+  {% for c in clips %}{% set src = sources.get(c.source_id) %}{% set cr = creators.get(src.creator_id) if src else None %}
+  <div class="card qclip" id="clip{{ c.id }}">
+    {% if c.status == 'rendered' %}
+      <video src="/media/renders/clip_{{ c.id }}.mp4" poster="/media/renders/clip_{{ c.id }}.jpg" controls preload="none"></video>
+    {% else %}
+      <div class="vph"><span class="st {{ c.status }}">{{ c.status }}</span>{% if c.error %}<div class="err small">{{ c.error[-300:] }}</div>{% endif %}</div>
+    {% endif %}
+    <div class="qbody">
+      <b>{{ c.title or 'Untitled' }}</b>
+      <div class="muted small">{{ c.duration|round|int }}s · <a href="/sources/{{ c.source_id }}#clip{{ c.id }}">{{ (src.title if src else '')[:50] }}</a>
+        {% if cr %}· <span class="pill {{ 'ok' if cr.can_publish else 'warn' }}">{{ cr.rights }}</span>{% endif %}</div>
+      {% for p in posted.get(c.id, []) %}{% set a = amap.get(p.account_id) %}
+        <div class="small">→ {{ a.platform if a else '?' }} {{ a.handle if a else '' }}: <span class="st {{ p.status }}">{{ p.status }}</span>
+          {% if p.external_url %}<a href="{{ p.external_url }}" target="_blank">view</a>{% endif %}</div>
+      {% endfor %}
+      {% if c.status == 'rendered' %}
+      <form method="post" action="/clips/{{ c.id }}/publish" class="stack small">
+        {% for a in accounts %}{% if src and a.niche_id == src.niche_id %}
+          <label class="inline"><input type="checkbox" name="account_id" value="{{ a.id }}" {% if not a.creator_id or (src and a.creator_id == src.creator_id) %}checked{% endif %}>
+            {{ a.platform }} · {{ a.handle }} <span class="muted">({{ a.publisher }})</span></label>
+        {% endif %}{% endfor %}
+        <label>Schedule (blank = now) <input type="datetime-local" name="when"></label>
+        <button>🚀 Publish</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  {% else %}
+  <div class="card muted">Nothing approved yet. Approve clips on a source page.</div>
+  {% endfor %}
+</div>
+{% endblock %}
+{% block scripts %}{% if clips|selectattr('status', 'in', ['approved','rendering'])|list %}<script>setTimeout(() => location.reload(), 8000);</script>{% endif %}{% endblock %}

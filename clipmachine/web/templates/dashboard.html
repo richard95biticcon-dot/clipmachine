@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block body %}
+<section class="row between">
+  <h1>Niches</h1>
+</section>
+
+{% if not niches %}
+<div class="card hint">
+  <b>Start here.</b> Create a niche from a preset, add the creators you're allowed to clip (campaigns, permission, or your own content),
+  connect your pages, then let discovery fill the feed.
+</div>
+{% endif %}
+
+<div class="grid">
+  {% for n in niches %}{% set st = stats[n.id] %}
+  <a class="card niche" href="/niches/{{ n.id }}">
+    <h2>{{ n.name }}</h2>
+    <p class="muted">{{ n.description }}</p>
+    <div class="pills">
+      {% if st.live %}<span class="pill live">● {{ st.live }} live</span>{% endif %}
+      <span class="pill">{{ st.new }} new sources</span>
+      <span class="pill">{{ st.suggested }} clips to review</span>
+      <span class="pill ok">{{ st.rendered }} ready to post</span>
+    </div>
+    <div class="muted small">{{ st.creators }} creators · {{ st.accounts }} accounts</div>
+  </a>
+  {% endfor %}
+</div>
+
+<details class="card" {% if not niches %}open{% endif %}>
+  <summary><b>+ New niche</b></summary>
+  <form method="post" action="/niches" class="stack">
+    <label>Start from preset
+      <select name="preset">
+        <option value="">(blank)</option>
+        {% for key, p in PRESETS.items() %}<option value="{{ key }}">{{ p.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Name (optional if using a preset) <input name="name" placeholder="e.g. Kick IRL streamers"></label>
+    <label>Description <input name="description"></label>
+    <label>Search keywords (comma-separated, used for "live now" search) <input name="keywords"></label>
+    <label>Default hashtags <input name="default_hashtags"></label>
+    <label>Clip playbook: what performs in this niche (sent to the AI clip-picker)
+      <textarea name="style_prompt" rows="4"></textarea></label>
+    <button>Create niche</button>
+  </form>
+</details>
+
+<section class="card">
+  <h3>Setup status</h3>
+  <ul class="checks">
+    <li class="{{ 'ok' if settings.youtube_api_key else 'warn' }}">YouTube Data API key {{ '✓' if settings.youtube_api_key else '- RSS discovery still works; live status/viewers need YOUTUBE_API_KEY' }}</li>
+    <li class="{{ 'ok' if settings.twitch_client_id else 'warn' }}">Twitch app credentials {{ '✓' if settings.twitch_client_id else '- set TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET' }}</li>
+    <li class="{{ 'ok' if settings.google_client_secrets.exists() else 'warn' }}">Google OAuth client for YouTube uploads {{ '✓' if settings.google_client_secrets.exists() else '- add client_secret.json' }}</li>
+    <li>Clip-picker model: <code>{{ settings.claude_model }}</code> (effort {{ settings.claude_effort }})</li>
+  </ul>
+</section>
+
+<section class="card">
+  <h3>Recent jobs</h3>
+  <table>
+    {% for j in jobs %}
+    <tr><td>#{{ j.id }}</td><td>{{ j.kind }}({{ j.ref_id }})</td><td><span class="st {{ j.status }}">{{ j.status }}</span></td>
+      <td class="muted small trunc">{{ j.error }}</td><td class="muted small">{{ j.updated_at|ago }}</td></tr>
+    {% else %}<tr><td class="muted">No jobs yet.</td></tr>{% endfor %}
+  </table>
+</section>
+{% endblock %}

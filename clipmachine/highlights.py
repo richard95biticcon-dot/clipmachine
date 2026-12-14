@@ -1,0 +1,258 @@
+"""Clip selection with Claude.
+
+The transcript (with timestamps) + niche playbook + campaign rules + signal peaks go in;
+a ranked list of self-contained clips with hooks, titles and context notes comes out.
+Long streams are split into overlapping windows that are scored in parallel.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+import anthropic
+from pydantic import BaseModel, ValidationError
+
+from .config import settings
+from .signals import Peak, heat_at
+from .transcript import Word, fmt_ts, parse_ts, slice_words, to_timed_text
+
+log = logging.getLogger(__name__)
+
+WINDOW_SECONDS = 45 * 60
+OVERLAP_SECONDS = 2 * 60
+
+SYSTEM_PROMPT = """You are the head editor of a short-form clip channel (TikTok, Instagram Reels, YouTube Shorts).
+You read timestamped transcripts of long videos and live streams and pick the moments that will
+hold a scrolling viewer, then package them.
+
+A great clip:
+- opens on a hook: the first 1-2 seconds already contain tension, a bold claim, a question, or action
+- stands alone: a stranger understands it without the rest of the video
+- has a payoff: a punchline, reveal, reaction, answer or strong conclusion before it ends
+- has energy: emotion, conflict, surprise, humor, or a concrete, useful insight
+
+Rules:
+- Start on the first word of a sentence and end right after the payoff. Never end mid-sentence.
+- Use timestamps exactly in the transcript's format (mm:ss or h:mm:ss). Pick precise starts inside lines when needed.
+- Respect the duration limits you are given.
+- Don't pick moments that are only funny with visuals you can't see, unless the transcript makes the reaction clear.
+- Platforms reward originality, not plain re-uploads. For every clip write a `context_note`: one short line of
+  genuine context or commentary (who, what's at stake, why it matters) that we add on top of the clip.
+- Never invent quotes. The hook and title must be faithful to what is actually said.
+- Score honestly, 0-100. Most moments in a stream are not clip-worthy; return fewer clips rather than weak ones.
+"""
+
+CLIP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "clips": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "start": {"type": "string", "description": "Clip start timestamp, transcript format"},
+                    "end": {"type": "string", "description": "Clip end timestamp, transcript format"},
+                    "title": {"type": "string", "description": "Post title, <= 70 chars, no clickbait lies"},
+                    "hook": {"type": "string", "description": "On-screen hook text, <= 8 words"},
+                    "context_note": {"type": "string", "description": "One line of added context/commentary"},
+                    "caption": {"type": "string", "description": "Post caption, 1-2 sentences"},
+                    "hashtags": {"type": "array", "items": {"type": "string"}},
+                    "score": {"type": "integer", "description": "Virality score 0-100"},
+                    "reason": {"type": "string", "description": "Why this works, one sentence"},
+                },
+                "required": ["start", "end", "title", "hook", "context_note", "caption", "hashtags", "score", "reason"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["clips"],
+    "additionalProperties": False,
+}
+
+
+class _ClipOut(BaseModel):
+    start: str
+    end: str
+    title: str
+    hook: str
+    context_note: str
+    caption: str
+    hashtags: list[str]
+    score: int
+    reason: str
+
+
+class _Response(BaseModel):
+    clips: list[_ClipOut]
+
+
+@dataclass
+class Candidate:
+    start: float
+    end: float
+    title: str
+    hook: str
+    context_note: str
+    caption: str
+    hashtags: list[str]
+    score: float
+    reason: str
+    transcript: str = ""
+    signals: list[str] = field(default_factory=list)
+
+
+@dataclass
+class PickRequest:
+    words: list[Word]
+    source_title: str
+    creator: str = ""
+    niche_name: str = ""
+    niche_style: str = ""
+    campaign_rules: str = ""
+    peaks: list[Peak] = field(default_factory=list)
+    heatmap: list[dict] = field(default_factory=list)
+    max_clips: int = 8
+    min_seconds: int = 15
+    max_seconds: int = 90
+
+
+# Models that accept the server-side refusal fallback parameter.
+_FALLBACK_MODELS = ("claude-opus-5", "claude-fable-5", "claude-sonnet-5-5", "claude-mythos-5")
+
+
+def _call_claude(client: anthropic.Anthropic, system: str, user: str) -> _Response:
+    kwargs: dict[str, Any] = dict(
+        model=settings.claude_model,
+        max_tokens=16000,
+        system=system,
+        thinking={"type": "adaptive"},
+        output_config={"effort": settings.claude_effort, "format": {"type": "json_schema", "schema": CLIP_SCHEMA}},
+        messages=[{"role": "user", "content": user}],
+    )
+    if settings.claude_model.startswith(_FALLBACK_MODELS):
+        kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    resp = client.beta.messages.create(**kwargs)
+    if resp.stop_reason == "refusal":
+        cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
+        raise RuntimeError(f"Model declined to analyze this transcript (category: {cat})")
+    if resp.stop_reason == "max_tokens":
+        raise RuntimeError("Clip picker ran out of output tokens; lower CM_CANDIDATES_PER_SOURCE")
+    text = next((b.text for b in resp.content if b.type == "text"), "")
+    try:
+        return _Response.model_validate(json.loads(text))
+    except (json.JSONDecodeError, ValidationError) as e:
+        raise RuntimeError(f"Clip picker returned invalid JSON: {e}") from e
+
+
+def _windows(words: list[Word]) -> list[tuple[float, float]]:
+    if not words:
+        return []
+    total = words[-1].end
+    if total <= WINDOW_SECONDS + OVERLAP_SECONDS:
+        return [(0.0, total)]
+    out, t = [], 0.0
+    while t < total:
+        out.append((t, min(total, t + WINDOW_SECONDS + OVERLAP_SECONDS)))
+        t += WINDOW_SECONDS
+    return out
+
+
+def _build_user_prompt(req: PickRequest, w0: float, w1: float, n: int) -> str:
+    seg_words = slice_words(req.words, w0, w1)
+    peaks = [p for p in req.peaks if p.end > w0 and p.start < w1]
+    parts = [
+        f"Niche: {req.niche_name or 'general'}",
+        f"Source: {req.source_title}" + (f" (creator: {req.creator})" if req.creator else ""),
+    ]
+    if req.niche_style:
+        parts.append(f"What performs in this niche:\n{req.niche_style}")
+    if req.campaign_rules:
+        parts.append(f"Campaign rules the clips must follow:\n{req.campaign_rules}")
+    if peaks:
+        parts.append(
+            "Audience/audio signals in this part (strong hints, not orders):\n"
+            + "\n".join(f"- {p.label()}" for p in peaks)
+        )
+    parts.append(
+        f"Pick up to {n} clips between {req.min_seconds}s and {req.max_seconds}s long "
+        f"from this section ({fmt_ts(w0)} to {fmt_ts(w1)})."
+    )
+    parts.append("<transcript>\n" + to_timed_text(seg_words) + "\n</transcript>")
+    return "\n\n".join(parts)
+
+
+def _snap(words: list[Word], start: float, end: float) -> tuple[float, float]:
+    """Snap to word boundaries so we never cut a word in half."""
+    if not words:
+        return start, end
+    starts = [w for w in words if w.start >= start - 1.0]
+    s = starts[0].start if starts else start
+    ends = [w for w in words if w.end <= end + 1.0]
+    e = ends[-1].end if ends else end
+    return max(0.0, s - 0.1), e + 0.25
+
+
+def _iou(a: Candidate, b: Candidate) -> float:
+    inter = max(0.0, min(a.end, b.end) - max(a.start, b.start))
+    union = max(a.end, b.end) - min(a.start, b.start)
+    return inter / union if union else 0.0
+
+
+def pick_clips(
+    req: PickRequest,
+    client: Optional[anthropic.Anthropic] = None,
+    call: Callable[[anthropic.Anthropic, str, str], _Response] = _call_claude,
+) -> list[Candidate]:
+    if not req.words:
+        raise RuntimeError("No transcript available for this source")
+    client = client or anthropic.Anthropic()
+    windows = _windows(req.words)
+    per_window = max(2, min(req.max_clips, round(req.max_clips * 1.5 / len(windows)) + 1))
+
+    def run(win: tuple[float, float]) -> list[_ClipOut]:
+        return call(client, SYSTEM_PROMPT, _build_user_prompt(req, *win, per_window)).clips
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(run, windows))
+
+    cands: list[Candidate] = []
+    for out in (c for batch in results for c in batch):
+        try:
+            s, e = parse_ts(out.start), parse_ts(out.end)
+        except ValueError:
+            continue
+        if e <= s:
+            continue
+        s, e = _snap(req.words, s, e)
+        dur = e - s
+        if dur < req.min_seconds * 0.8 or dur > req.max_seconds * 1.15:
+            continue
+        heat = heat_at(req.heatmap, s, e)
+        sig = [p.label() for p in req.peaks if p.end > s and p.start < e]
+        score = float(out.score) + 15.0 * heat + (5.0 if sig else 0.0)
+        cands.append(
+            Candidate(
+                start=s,
+                end=e,
+                title=out.title.strip(),
+                hook=out.hook.strip(),
+                context_note=out.context_note.strip(),
+                caption=out.caption.strip(),
+                hashtags=[h.lstrip("#").strip() for h in out.hashtags if h.strip()],
+                score=round(min(score, 100.0), 1),
+                reason=out.reason.strip(),
+                transcript=" ".join(w.text for w in slice_words(req.words, s, e)),
+                signals=sig,
+            )
+        )
+
+    # Dedupe overlapping picks (window overlap or near-duplicates), keep the best.
+    cands.sort(key=lambda c: c.score, reverse=True)
+    kept: list[Candidate] = []
+    for c in cands:
+        if all(_iou(c, k) < 0.4 for k in kept):
+            kept.append(c)
+    return kept[: req.max_clips]

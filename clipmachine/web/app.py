@@ -1,0 +1,492 @@
+"""Web dashboard: watchlists, source feed, clip review, publish queue."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlmodel import func, select
+
+from ..config import settings
+from ..db import (LAYOUTS, PUBLISH_PLATFORMS, RIGHTS, RIGHTS_ALL, Account, Clip, Creator, Job, Niche, Post, Source,
+                  engine, enqueue, session, utcnow)
+from ..presets import PRESETS
+from ..publish import PUBLISHERS
+from ..transcript import fmt_ts, parse_ts
+
+log = logging.getLogger(__name__)
+HERE = Path(__file__).parent
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    engine()
+    stop = None
+    if os.environ.get("CM_RUN_WORKER", "1") != "0":
+        from ..worker import start_background
+
+        stop = start_background()
+    yield
+    if stop:
+        stop.set()
+
+
+app = FastAPI(title="Clip Machine", lifespan=lifespan)
+settings.ensure_dirs()
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+# Only rendered clips and export packages are served, never tokens or the DB.
+app.mount("/media/renders", StaticFiles(directory=settings.renders_dir), name="renders")
+app.mount("/media/exports", StaticFiles(directory=settings.exports_dir), name="exports")
+
+templates = Jinja2Templates(directory=HERE / "templates")
+templates.env.filters["ts"] = fmt_ts
+templates.env.filters["ago"] = lambda d: _ago(d)
+templates.env.globals.update(RIGHTS=RIGHTS, RIGHTS_ALL=RIGHTS_ALL, LAYOUTS=LAYOUTS, PUBLISHERS=PUBLISHERS,
+                             PUBLISH_PLATFORMS=PUBLISH_PLATFORMS, PRESETS=PRESETS)
+
+
+def _ago(d: datetime | None) -> str:
+    if not d:
+        return ""
+    secs = int((utcnow() - d).total_seconds())
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if secs >= n:
+            return f"{secs // n}{unit} ago"
+    return "just now"
+
+
+def _back(request: Request, fallback: str = "/") -> RedirectResponse:
+    return RedirectResponse(request.headers.get("referer") or fallback, status_code=303)
+
+
+async def _form(request: Request) -> dict[str, str]:
+    return {k: str(v).strip() for k, v in (await request.form()).items()}
+
+
+def _get(model, id_: int):
+    with session() as s:
+        row = s.get(model, id_)
+    if row is None:
+        raise HTTPException(404, f"{model.__name__} {id_} not found")
+    return row
+
+
+def embed_info(src: Source) -> dict:
+    """What the review page needs to preview a source at a timestamp."""
+    if src.platform == "youtube":
+        m = re.search(r"(?:v=|youtu\.be/|/live/|/shorts/)([\w-]{11})", src.url)
+        if m:
+            return {"type": "youtube", "id": m.group(1)}
+    if src.platform == "twitch":
+        m = re.search(r"/videos/(\d+)", src.url)
+        if m:
+            return {"type": "twitch", "id": m.group(1)}
+    return {"type": "link", "url": src.url}
+
+
+# --- Dashboard & niches --------------------------------------------------------
+
+
+@app.get("/")
+def dashboard(request: Request):
+    with session() as s:
+        niches = s.exec(select(Niche).order_by(Niche.id)).all()
+        stats = {}
+        for n in niches:
+            src_ids = select(Source.id).where(Source.niche_id == n.id)
+            stats[n.id] = {
+                "live": s.exec(select(func.count()).select_from(Source).where(Source.niche_id == n.id, Source.kind == "live")).one(),
+                "new": s.exec(select(func.count()).select_from(Source).where(Source.niche_id == n.id, Source.status == "new")).one(),
+                "suggested": s.exec(select(func.count()).select_from(Clip).where(Clip.source_id.in_(src_ids), Clip.status == "suggested")).one(),
+                "rendered": s.exec(select(func.count()).select_from(Clip).where(Clip.source_id.in_(src_ids), Clip.status == "rendered")).one(),
+                "creators": s.exec(select(func.count()).select_from(Creator).where(Creator.niche_id == n.id)).one(),
+                "accounts": s.exec(select(func.count()).select_from(Account).where(Account.niche_id == n.id)).one(),
+            }
+        jobs = s.exec(select(Job).order_by(Job.id.desc()).limit(12)).all()
+    return templates.TemplateResponse(request, "dashboard.html", {"niches": niches, "stats": stats, "jobs": jobs, "settings": settings})
+
+
+@app.post("/niches")
+async def create_niche(request: Request):
+    f = await _form(request)
+    data = dict(PRESETS.get(f.get("preset", ""), {}))
+    for k in ("name", "description", "style_prompt", "keywords", "default_hashtags"):
+        if f.get(k):
+            data[k] = f[k]
+    if not data.get("name"):
+        raise HTTPException(400, "name required")
+    with session() as s:
+        n = Niche(**data)
+        s.add(n)
+        s.commit()
+        s.refresh(n)
+    return RedirectResponse(f"/niches/{n.id}", status_code=303)
+
+
+@app.get("/niches/{niche_id}")
+def niche_page(request: Request, niche_id: int, show: str = "active"):
+    niche = _get(Niche, niche_id)
+    with session() as s:
+        creators = s.exec(select(Creator).where(Creator.niche_id == niche_id).order_by(Creator.cpm_usd.desc())).all()
+        accounts = s.exec(select(Account).where(Account.niche_id == niche_id)).all()
+        q = select(Source).where(Source.niche_id == niche_id)
+        if show == "active":
+            q = q.where(Source.status != "skipped")
+        sources = s.exec(q.order_by(Source.kind != "live", Source.created_at.desc()).limit(150)).all()
+        counts = dict(s.exec(
+            select(Clip.source_id, func.count()).where(Clip.source_id.in_([x.id for x in sources]), Clip.status == "suggested").group_by(Clip.source_id)
+        ).all())
+    cmap = {c.id: c for c in creators}
+    return templates.TemplateResponse(request, "niche.html", {
+        "niche": niche, "creators": creators, "accounts": accounts, "sources": sources, "cmap": cmap,
+        "counts": counts, "show": show, "settings": settings,
+    })
+
+
+@app.post("/niches/{niche_id}/edit")
+async def edit_niche(request: Request, niche_id: int):
+    f = await _form(request)
+    with session() as s:
+        n = s.get(Niche, niche_id)
+        for k in ("name", "description", "style_prompt", "keywords", "default_hashtags"):
+            if k in f:
+                setattr(n, k, f[k])
+        s.add(n)
+        s.commit()
+    return _back(request)
+
+
+@app.post("/niches/{niche_id}/creators")
+async def add_creator(request: Request, niche_id: int):
+    f = await _form(request)
+    ref = f.get("channel_ref", "")
+    if f.get("platform") in ("twitch", "kick"):
+        ref = ref.rstrip("/").split("/")[-1]  # accept full URLs
+    with session() as s:
+        s.add(Creator(
+            niche_id=niche_id, name=f.get("name") or ref, platform=f.get("platform", "youtube"), channel_ref=ref,
+            rights=f.get("rights", "unverified"), campaign_url=f.get("campaign_url", ""),
+            cpm_usd=float(f.get("cpm_usd") or 0), campaign_rules=f.get("campaign_rules", ""),
+            default_layout=f.get("default_layout", "blur"), facecam_rect=f.get("facecam_rect", ""),
+        ))
+        s.commit()
+    return _back(request)
+
+
+@app.post("/creators/{creator_id}")
+async def update_creator(request: Request, creator_id: int):
+    f = await _form(request)
+    with session() as s:
+        c = s.get(Creator, creator_id)
+        if f.get("action") == "delete":
+            s.delete(c)
+        else:
+            for k in ("name", "channel_ref", "rights", "campaign_url", "campaign_rules", "default_layout", "facecam_rect"):
+                if k in f:
+                    setattr(c, k, f[k])
+            if "cpm_usd" in f:
+                c.cpm_usd = float(f["cpm_usd"] or 0)
+            c.active = f.get("active", "on") == "on"
+            s.add(c)
+        s.commit()
+    return _back(request)
+
+
+@app.post("/niches/{niche_id}/accounts")
+async def add_account(request: Request, niche_id: int):
+    f = await _form(request)
+    with session() as s:
+        s.add(Account(
+            niche_id=niche_id, platform=f.get("platform", "youtube"), handle=f.get("handle", ""), angle=f.get("angle", ""),
+            creator_id=int(f["creator_id"]) if f.get("creator_id") else None, publisher=f.get("publisher", "manual"),
+            daily_cap=int(f.get("daily_cap") or 3),
+        ))
+        s.commit()
+    return _back(request)
+
+
+@app.post("/accounts/{account_id}")
+async def update_account(request: Request, account_id: int):
+    f = await _form(request)
+    with session() as s:
+        a = s.get(Account, account_id)
+        if f.get("action") == "delete":
+            s.delete(a)
+        else:
+            for k in ("handle", "angle", "publisher"):
+                if k in f:
+                    setattr(a, k, f[k])
+            if "daily_cap" in f:
+                a.daily_cap = int(f["daily_cap"] or 3)
+            a.active = f.get("active", "on") == "on"
+            s.add(a)
+        s.commit()
+    return _back(request)
+
+
+@app.get("/accounts/{account_id}/connect")
+def connect_account(account_id: int):
+    from ..publish.youtube import auth_url
+
+    acct = _get(Account, account_id)
+    if acct.publisher != "youtube_api":
+        raise HTTPException(400, "Only YouTube API accounts use OAuth here")
+    try:
+        return RedirectResponse(auth_url(account_id))
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/oauth/google/callback")
+def google_callback(request: Request, state: str = ""):
+    from ..publish.youtube import finish_auth
+
+    account_id, token_path, title = finish_auth(state, str(request.url))
+    with session() as s:
+        a = s.get(Account, account_id)
+        a.token_file = str(token_path)
+        if title:
+            a.handle = title
+        s.add(a)
+        s.commit()
+    return RedirectResponse(f"/niches/{a.niche_id}", status_code=303)
+
+
+@app.post("/niches/{niche_id}/discover")
+def run_discover(request: Request, niche_id: int):
+    enqueue("discover", niche_id)
+    return _back(request)
+
+
+@app.post("/niches/{niche_id}/live-search")
+def live_search(request: Request, niche_id: int):
+    from ..discovery import find_live_now
+
+    report = find_live_now(niche_id)
+    log.info("live search: %s", report)
+    return _back(request)
+
+
+@app.post("/niches/{niche_id}/sources")
+async def add_source(request: Request, niche_id: int):
+    f = await _form(request)
+    url = f.get("url", "")
+    if not url:
+        raise HTTPException(400, "url required")
+    platform = next((p for p in ("youtube", "twitch", "kick") if p in url or (p == "youtube" and "youtu.be" in url)), "other")
+    with session() as s:
+        src = s.exec(select(Source).where(Source.niche_id == niche_id, Source.url == url)).first()
+        if src is None:
+            src = Source(niche_id=niche_id, url=url, platform=platform, discovered_via="manual",
+                         creator_id=int(f["creator_id"]) if f.get("creator_id") else None,
+                         meta_json=json.dumps({"rights": f.get("rights", "unverified")}))
+            s.add(src)
+            s.commit()
+            s.refresh(src)
+    if f.get("analyze", "on") == "on":
+        src.status = "queued"
+        with session() as s:
+            s.add(src)
+            s.commit()
+        enqueue("analyze_source", src.id)
+    return RedirectResponse(f"/sources/{src.id}", status_code=303)
+
+
+# --- Sources & clip review -------------------------------------------------------
+
+
+@app.post("/sources/{source_id}/analyze")
+def analyze(request: Request, source_id: int):
+    with session() as s:
+        src = s.get(Source, source_id)
+        src.status, src.error = "queued", ""
+        s.add(src)
+        s.commit()
+    enqueue("analyze_source", source_id)
+    return _back(request)
+
+
+@app.post("/sources/{source_id}/skip")
+def skip(request: Request, source_id: int):
+    with session() as s:
+        src = s.get(Source, source_id)
+        src.status = "skipped" if src.status != "skipped" else "new"
+        s.add(src)
+        s.commit()
+    return _back(request)
+
+
+@app.get("/sources/{source_id}")
+def source_page(request: Request, source_id: int):
+    src = _get(Source, source_id)
+    with session() as s:
+        clips = s.exec(select(Clip).where(Clip.source_id == source_id).order_by(Clip.status == "rejected", Clip.score.desc())).all()
+        creator = s.get(Creator, src.creator_id) if src.creator_id else None
+        niche = s.get(Niche, src.niche_id)
+        jobs = s.exec(select(Job).where(Job.kind == "analyze_source", Job.ref_id == source_id).order_by(Job.id.desc()).limit(1)).all()
+    return templates.TemplateResponse(request, "source.html", {
+        "src": src, "clips": clips, "creator": creator, "niche": niche, "embed": embed_info(src), "job": jobs[0] if jobs else None,
+    })
+
+
+@app.post("/sources/{source_id}/clips")
+async def add_manual_clip(request: Request, source_id: int):
+    f = await _form(request)
+    src = _get(Source, source_id)
+    creator = _get(Creator, src.creator_id) if src.creator_id else None
+    with session() as s:
+        s.add(Clip(source_id=source_id, start=parse_ts(f["start"]), end=parse_ts(f["end"]), title=f.get("title", ""),
+                   hook=f.get("hook", ""), origin="manual", score=50, layout=creator.default_layout if creator else "blur"))
+        s.commit()
+    return _back(request)
+
+
+@app.post("/sources/{source_id}/approve-top")
+async def approve_top(request: Request, source_id: int):
+    f = await _form(request)
+    n = int(f.get("n") or 3)
+    with session() as s:
+        clips = s.exec(select(Clip).where(Clip.source_id == source_id, Clip.status == "suggested").order_by(Clip.score.desc()).limit(n)).all()
+        for c in clips:
+            c.status = "approved"
+            s.add(c)
+        s.commit()
+    for c in clips:
+        enqueue("render_clip", c.id)
+    return _back(request)
+
+
+@app.post("/clips/{clip_id}")
+async def update_clip(request: Request, clip_id: int):
+    f = await _form(request)
+    action = f.get("action", "save")
+    with session() as s:
+        c = s.get(Clip, clip_id)
+        for k in ("title", "hook", "context_note", "caption_text", "hashtags", "layout"):
+            if k in f:
+                setattr(c, k, f[k])
+        if f.get("start"):
+            c.start = parse_ts(f["start"])
+        if f.get("end"):
+            c.end = parse_ts(f["end"])
+        if "crop_x" in f:
+            c.crop_x = float(f["crop_x"] or 0.5)
+        if "captions_present" in f:
+            c.captions = f.get("captions") == "on"
+        if action == "approve":
+            c.status = "approved"
+        elif action == "reject":
+            c.status = "rejected"
+        elif action == "restore":
+            c.status = "suggested"
+        s.add(c)
+        s.commit()
+    if action in ("approve", "rerender"):
+        enqueue("render_clip", clip_id)
+    return _back(request)
+
+
+# --- Publish queue & posts ----------------------------------------------------------
+
+
+@app.get("/queue")
+def queue(request: Request):
+    with session() as s:
+        clips = s.exec(select(Clip).where(Clip.status.in_(("approved", "rendering", "rendered", "failed"))).order_by(Clip.id.desc()).limit(60)).all()
+        sources = {x.id: x for x in s.exec(select(Source).where(Source.id.in_([c.source_id for c in clips]))).all()}
+        creators = {x.id: x for x in s.exec(select(Creator)).all()}
+        accounts = s.exec(select(Account).where(Account.active == True)).all()  # noqa: E712
+        posts = s.exec(select(Post).where(Post.clip_id.in_([c.id for c in clips]))).all()
+    posted: dict[int, list[Post]] = {}
+    for p in posts:
+        posted.setdefault(p.clip_id, []).append(p)
+    return templates.TemplateResponse(request, "queue.html", {
+        "clips": clips, "sources": sources, "creators": creators, "accounts": accounts, "posted": posted,
+        "amap": {a.id: a for a in accounts},
+    })
+
+
+@app.post("/clips/{clip_id}/publish")
+async def publish_clip(request: Request, clip_id: int):
+    form = await request.form()
+    account_ids = [int(x) for x in form.getlist("account_id")]
+    when = str(form.get("when") or "").strip()
+    # datetime-local has no zone: interpret it in the server's local time.
+    run_after = datetime.fromisoformat(when).astimezone(timezone.utc) if when else utcnow()
+    with session() as s:
+        for aid in account_ids:
+            p = Post(clip_id=clip_id, account_id=aid, scheduled_at=run_after)
+            s.add(p)
+            s.commit()
+            s.refresh(p)
+            enqueue("publish_post", p.id, run_after=run_after)
+    return _back(request, "/queue")
+
+
+@app.get("/posts")
+def posts_page(request: Request):
+    with session() as s:
+        posts = s.exec(select(Post).order_by(Post.id.desc()).limit(200)).all()
+        clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_([p.clip_id for p in posts]))).all()}
+        accounts = {a.id: a for a in s.exec(select(Account)).all()}
+    exports = {}
+    for p in posts:
+        if p.status == "exported":
+            a = accounts.get(p.account_id)
+            from ..publish.manual import _slug
+
+            folder = f"{a.platform}_{_slug(a.handle)}" if a else ""
+            exports[p.id] = f"/media/exports/{folder}/post{p.id}_clip{p.clip_id}"
+    return templates.TemplateResponse(request, "posts.html", {"posts": posts, "clips": clips, "accounts": accounts, "exports": exports})
+
+
+@app.post("/posts/{post_id}")
+async def update_post(request: Request, post_id: int):
+    f = await _form(request)
+    with session() as s:
+        p = s.get(Post, post_id)
+        if f.get("external_url"):
+            p.external_url = f["external_url"]
+            p.status = "posted"
+        if f.get("views"):
+            p.views = int(f["views"])
+        if f.get("action") == "retry":
+            p.status, p.error = "queued", ""
+            enqueue("publish_post", p.id)
+        s.add(p)
+        s.commit()
+    return _back(request, "/posts")
+
+
+@app.get("/jobs")
+def jobs_page(request: Request):
+    with session() as s:
+        jobs = s.exec(select(Job).order_by(Job.id.desc()).limit(200)).all()
+    return templates.TemplateResponse(request, "jobs.html", {"jobs": jobs})
+
+
+@app.post("/jobs/{job_id}/retry")
+def retry_job(request: Request, job_id: int):
+    with session() as s:
+        j = s.get(Job, job_id)
+        j.status, j.attempts, j.run_after = "pending", 0, utcnow()
+        s.add(j)
+        s.commit()
+    return _back(request, "/jobs")
+
+
+@app.get("/api/status")
+def api_status():
+    with session() as s:
+        return {
+            "pending_jobs": s.exec(select(func.count()).select_from(Job).where(Job.status.in_(("pending", "running")))).one(),
+            "running": [f"{j.kind}#{j.ref_id}" for j in s.exec(select(Job).where(Job.status == "running")).all()],
+        }

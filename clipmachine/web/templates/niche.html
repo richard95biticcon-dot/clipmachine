@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block title %}{{ niche.name }} · Clip Machine{% endblock %}
+{% block body %}
+<section class="row between">
+  <div><h1>{{ niche.name }}</h1><p class="muted">{{ niche.description }}</p></div>
+  <div class="row">
+    <form method="post" action="/niches/{{ niche.id }}/discover"><button>↻ Discover now</button></form>
+    <form method="post" action="/niches/{{ niche.id }}/live-search"><button class="ghost" title="YouTube keyword live search (100 API units per keyword)">🔴 Find live now</button></form>
+  </div>
+</section>
+
+<div class="cols">
+<div class="main-col">
+  <section class="card">
+    <form method="post" action="/niches/{{ niche.id }}/sources" class="row wrap">
+      <input name="url" placeholder="Paste a YouTube / Twitch / Kick video, VOD or stream URL" class="grow" required>
+      <select name="creator_id"><option value="">Creator…</option>{% for c in creators %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select>
+      <select name="rights" title="Only used when no creator is selected">{% for r in RIGHTS_ALL %}<option {% if r=='unverified' %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+      <button>Analyze</button>
+    </form>
+  </section>
+
+  <section class="row between">
+    <h2>Source feed</h2>
+    <div class="small"><a href="?show=active" class="{{ 'b' if show=='active' }}">active</a> · <a href="?show=all" class="{{ 'b' if show=='all' }}">all</a></div>
+  </section>
+  {% for s in sources %}{% set c = cmap.get(s.creator_id) %}
+  <div class="card source {{ s.kind }} {{ s.status }}">
+    {% if s.thumbnail %}<img src="{{ s.thumbnail }}" alt="" loading="lazy">{% else %}<div class="thumb-ph"></div>{% endif %}
+    <div class="grow">
+      <div class="row between">
+        <a class="title" href="/sources/{{ s.id }}">{{ s.title or s.url }}</a>
+        <span class="st {{ s.status }}">{{ s.status }}</span>
+      </div>
+      <div class="muted small">
+        {% if s.kind == 'live' %}<span class="pill live">● LIVE{% if s.viewers %} · {{ '{:,}'.format(s.viewers) }} watching{% endif %}</span>{% else %}<span class="pill">{{ s.kind }}</span>{% endif %}
+        {{ s.platform }} · {{ s.channel }} {% if s.duration %}· {{ s.duration|ts }}{% endif %} · {{ (s.published_at or s.created_at)|ago }}
+        · via {{ s.discovered_via }}
+        {% if c %}· <span class="pill {{ 'ok' if c.can_publish else 'warn' }}">{{ c.rights }}{% if c.cpm_usd %} ${{ '%.2f'|format(c.cpm_usd) }}/1k{% endif %}</span>{% endif %}
+        {% if counts.get(s.id) %}· <b>{{ counts[s.id] }} to review</b>{% endif %}
+      </div>
+      {% if s.error %}<div class="err small trunc">{{ s.error }}</div>{% endif %}
+    </div>
+    <div class="actions">
+      {% if s.status in ('new','failed','skipped','ready') and s.kind != 'live' %}
+      <form method="post" action="/sources/{{ s.id }}/analyze"><button class="sm">{{ 'Re-analyze' if s.status=='ready' else 'Analyze' }}</button></form>
+      {% endif %}
+      <a class="btn sm ghost" href="{{ s.url }}" target="_blank" rel="noopener">Open</a>
+      <form method="post" action="/sources/{{ s.id }}/skip"><button class="sm ghost">{{ 'Unskip' if s.status=='skipped' else 'Skip' }}</button></form>
+    </div>
+  </div>
+  {% else %}
+  <div class="card muted">No sources yet. Add creators to the watchlist and hit <b>Discover now</b>, or paste a URL above.</div>
+  {% endfor %}
+</div>
+
+<aside class="side-col">
+  <section class="card">
+    <h3>Watchlist (who we clip)</h3>
+    {% for c in creators %}
+    <details class="creator">
+      <summary><span class="pill {{ 'ok' if c.can_publish else 'warn' }}">{{ c.rights }}</span> <b>{{ c.name }}</b>
+        <span class="muted small">{{ c.platform }}{% if c.cpm_usd %} · ${{ '%.2f'|format(c.cpm_usd) }}/1k{% endif %}{% if not c.active %} · paused{% endif %}</span></summary>
+      <form method="post" action="/creators/{{ c.id }}" class="stack small">
+        <label>Rights <select name="rights">{% for r in RIGHTS_ALL %}<option {% if r==c.rights %}selected{% endif %}>{{ r }}</option>{% endfor %}</select></label>
+        <label>Channel ref <input name="channel_ref" value="{{ c.channel_ref }}"></label>
+        <label>Campaign URL <input name="campaign_url" value="{{ c.campaign_url }}"></label>
+        <label>CPM $/1k views <input name="cpm_usd" value="{{ c.cpm_usd }}" type="number" step="0.01"></label>
+        <label>Campaign rules <textarea name="campaign_rules" rows="2">{{ c.campaign_rules }}</textarea></label>
+        <label>Default layout <select name="default_layout">{% for l in LAYOUTS %}<option {% if l==c.default_layout %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+        <label>Facecam rect x,y,w,h (0-1, for stack) <input name="facecam_rect" value="{{ c.facecam_rect }}" placeholder="0.72,0.66,0.27,0.32"></label>
+        <label class="inline"><input type="checkbox" name="active" {% if c.active %}checked{% endif %}> active</label>
+        <div class="row"><button class="sm">Save</button><button class="sm ghost" name="action" value="delete" onclick="return confirm('Remove creator?')">Remove</button></div>
+      </form>
+    </details>
+    {% else %}<p class="muted small">Nobody yet.</p>{% endfor %}
+    <details>
+      <summary class="small"><b>+ Add creator</b></summary>
+      <form method="post" action="/niches/{{ niche.id }}/creators" class="stack small">
+        <label>Name <input name="name" required></label>
+        <label>Platform <select name="platform"><option>youtube</option><option>twitch</option><option>kick</option></select></label>
+        <label>Channel (YouTube channel id UC…, or Twitch/Kick username) <input name="channel_ref" required></label>
+        <label>Rights <select name="rights">{% for r in RIGHTS_ALL %}<option {% if r=='campaign' %}selected{% endif %}>{{ r }}</option>{% endfor %}</select></label>
+        <label>Campaign URL <input name="campaign_url"></label>
+        <label>CPM $/1k views <input name="cpm_usd" type="number" step="0.01"></label>
+        <label>Campaign rules <textarea name="campaign_rules" rows="2" placeholder="tag @creator, min 15s, no music…"></textarea></label>
+        <label>Default layout <select name="default_layout">{% for l in LAYOUTS %}<option>{{ l }}</option>{% endfor %}</select></label>
+        <label>Facecam rect (stack layout) <input name="facecam_rect" placeholder="0.72,0.66,0.27,0.32"></label>
+        <button class="sm">Add</button>
+      </form>
+    </details>
+  </section>
+
+  <section class="card">
+    <h3>Our accounts</h3>
+    {% for a in accounts %}
+    <details>
+      <summary><span class="pill">{{ a.platform }}</span> <b>{{ a.handle }}</b>
+        <span class="muted small">{{ a.publisher }} · {{ a.daily_cap }}/day{% if a.publisher=='youtube_api' and not a.token_file %} · <span class="err">not connected</span>{% endif %}</span></summary>
+      <form method="post" action="/accounts/{{ a.id }}" class="stack small">
+        <label>Angle <input name="angle" value="{{ a.angle }}"></label>
+        <label>Publisher <select name="publisher">{% for k, v in PUBLISHERS.items() %}{% if k=='manual' or a.platform=='youtube' %}<option value="{{ k }}" {% if k==a.publisher %}selected{% endif %}>{{ v }}</option>{% endif %}{% endfor %}</select></label>
+        <label>Daily cap <input name="daily_cap" type="number" value="{{ a.daily_cap }}"></label>
+        <label class="inline"><input type="checkbox" name="active" {% if a.active %}checked{% endif %}> active</label>
+        <div class="row"><button class="sm">Save</button>
+          {% if a.publisher=='youtube_api' %}<a class="btn sm" href="/accounts/{{ a.id }}/connect">{{ 'Reconnect' if a.token_file else 'Connect YouTube' }}</a>{% endif %}
+          <button class="sm ghost" name="action" value="delete" onclick="return confirm('Remove account?')">Remove</button></div>
+      </form>
+    </details>
+    {% else %}<p class="muted small">Create your pages on each platform by hand, then add them here.</p>{% endfor %}
+    <details>
+      <summary class="small"><b>+ Add account</b></summary>
+      <form method="post" action="/niches/{{ niche.id }}/accounts" class="stack small">
+        <label>Platform <select name="platform">{% for p in PUBLISH_PLATFORMS %}<option>{{ p }}</option>{% endfor %}</select></label>
+        <label>Handle <input name="handle" required placeholder="@yourpage"></label>
+        <label>Angle (what this page is about) <input name="angle" placeholder="best of <creator> / money advice"></label>
+        <label>Dedicated to creator <select name="creator_id"><option value="">(any in niche)</option>{% for c in creators %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></label>
+        <label>Publisher <select name="publisher">{% for k, v in PUBLISHERS.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+        <label>Daily cap <input name="daily_cap" type="number" value="3"></label>
+        <button class="sm">Add</button>
+      </form>
+    </details>
+  </section>
+
+  <details class="card">
+    <summary><b>Niche playbook</b></summary>
+    <form method="post" action="/niches/{{ niche.id }}/edit" class="stack small">
+      <label>Name <input name="name" value="{{ niche.name }}"></label>
+      <label>Description <input name="description" value="{{ niche.description }}"></label>
+      <label>Keywords <input name="keywords" value="{{ niche.keywords }}"></label>
+      <label>Default hashtags <input name="default_hashtags" value="{{ niche.default_hashtags }}"></label>
+      <label>What performs (sent to clip-picker) <textarea name="style_prompt" rows="8">{{ niche.style_prompt }}</textarea></label>
+      <button class="sm">Save</button>
+    </form>
+  </details>
+</aside>
+</div>
+{% endblock %}

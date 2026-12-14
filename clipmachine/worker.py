@@ -1,0 +1,132 @@
+"""Background job runner (SQLite-backed queue, no Redis needed).
+
+Runs in-process with the web app by default, or standalone: `python -m clipmachine worker`.
+Also schedules discovery for every niche every CM_DISCOVERY_MINUTES (default 30).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+import traceback
+from datetime import timedelta
+
+from sqlmodel import select
+
+from .db import Clip, Job, Niche, Post, Source, enqueue, session, utcnow
+
+log = logging.getLogger(__name__)
+MAX_ATTEMPTS = 3
+DISCOVERY_EVERY = timedelta(minutes=int(os.environ.get("CM_DISCOVERY_MINUTES", "30")))
+
+
+def _run(job: Job) -> str:
+    from . import pipeline
+    from .discovery import discover_niche
+
+    if job.kind == "discover":
+        return str(discover_niche(job.ref_id))
+    if job.kind == "analyze_source":
+        return f"{pipeline.analyze_source(job.ref_id)} candidates"
+    if job.kind == "render_clip":
+        return str(pipeline.render_clip(job.ref_id))
+    if job.kind == "publish_post":
+        return pipeline.publish_post(job.ref_id)
+    raise ValueError(f"unknown job kind {job.kind}")
+
+
+def _mark_failed(job: Job, err: str) -> None:
+    model = {"analyze_source": Source, "render_clip": Clip, "publish_post": Post}.get(job.kind)
+    if not model:
+        return
+    with session() as s:
+        row = s.get(model, job.ref_id)
+        if row is not None:
+            row.status, row.error = "failed", err[-2000:]
+            s.add(row)
+            s.commit()
+
+
+def claim_next() -> Job | None:
+    with session() as s:
+        job = s.exec(
+            select(Job).where(Job.status == "pending", Job.run_after <= utcnow()).order_by(Job.id)
+        ).first()
+        if job is None:
+            return None
+        job.status, job.attempts, job.updated_at = "running", job.attempts + 1, utcnow()
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+        return job
+
+
+def run_one() -> bool:
+    job = claim_next()
+    if job is None:
+        return False
+    log.info("job %s %s(%s) attempt %s", job.id, job.kind, job.ref_id, job.attempts)
+    try:
+        result = _run(job)
+        job.status, job.error = "done", result[:2000]
+    except PermissionError as e:  # not retryable
+        job.status, job.error = "failed", str(e)
+        _mark_failed(job, str(e))
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+        log.error("job %s failed: %s\n%s", job.id, err, traceback.format_exc())
+        if job.attempts < MAX_ATTEMPTS:
+            job.status, job.error = "pending", err
+            job.run_after = utcnow() + timedelta(minutes=2 * job.attempts)
+        else:
+            job.status, job.error = "failed", err
+            _mark_failed(job, err)
+    job.updated_at = utcnow()
+    with session() as s:
+        s.add(job)
+        s.commit()
+    return True
+
+
+def recover_stuck() -> None:
+    """After a crash/restart, put interrupted jobs back in the queue."""
+    with session() as s:
+        for job in s.exec(select(Job).where(Job.status == "running")).all():
+            job.status = "pending"
+            s.add(job)
+        s.commit()
+
+
+def schedule_discovery() -> None:
+    with session() as s:
+        niche_ids = [n.id for n in s.exec(select(Niche)).all()]
+        last = s.exec(select(Job).where(Job.kind == "discover").order_by(Job.id.desc())).first()
+    if last and last.created_at > utcnow() - DISCOVERY_EVERY:
+        return
+    for nid in niche_ids:
+        enqueue("discover", nid)
+
+
+def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0) -> None:
+    recover_stuck()
+    stop = stop or threading.Event()
+    while not stop.is_set():
+        try:
+            schedule_discovery()
+            if not run_one():
+                stop.wait(idle_sleep)
+        except Exception:  # never let the loop die
+            log.exception("worker loop error")
+            stop.wait(5)
+
+
+def start_background() -> threading.Event:
+    stop = threading.Event()
+    threading.Thread(target=loop, args=(stop,), name="clipmachine-worker", daemon=True).start()
+    return stop
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    loop()

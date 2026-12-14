@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}{{ src.title or 'Source' }} · Clip Machine{% endblock %}
+{% block body %}
+<p class="small"><a href="/niches/{{ src.niche_id }}">← {{ niche.name if niche else 'niche' }}</a></p>
+<section class="row between">
+  <div>
+    <h1>{{ src.title or src.url }}</h1>
+    <p class="muted small">{{ src.platform }} · {{ src.channel }} {% if src.duration %}· {{ src.duration|ts }}{% endif %} · <span class="st {{ src.status }}">{{ src.status }}</span>
+      {% if creator %}· <span class="pill {{ 'ok' if creator.can_publish else 'warn' }}">{{ creator.rights }}</span>{% endif %}
+      · <a href="{{ src.url }}" target="_blank" rel="noopener">open original</a></p>
+    {% if src.error %}<p class="err small">{{ src.error }}</p>{% endif %}
+    {% if src.status in ('queued','analyzing') %}<p class="hint small">Analyzing: fetching transcript and picking clips. This page refreshes itself.</p>{% endif %}
+    {% if src.status == 'live_wait' %}<p class="hint small">Still live. We'll analyze the VOD automatically once the stream ends.</p>{% endif %}
+  </div>
+  <div class="row">
+    <form method="post" action="/sources/{{ src.id }}/analyze"><button class="ghost">{{ 'Re-analyze' if clips else 'Analyze' }}</button></form>
+    <form method="post" action="/sources/{{ src.id }}/approve-top" class="row"><input type="hidden" name="n" value="3"><button title="Approve and render the 3 highest-scoring suggestions">✓ Approve top 3</button></form>
+  </div>
+</section>
+
+<div class="cols review">
+  <div class="player-col">
+    <div class="player card">
+      {% if embed.type == 'youtube' %}
+        <iframe id="player" src="https://www.youtube.com/embed/{{ embed.id }}?enablejsapi=1" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+      {% elif embed.type == 'twitch' %}
+        <iframe id="player" data-twitch="{{ embed.id }}" allowfullscreen></iframe>
+      {% else %}
+        <div class="muted small">No inline preview for this platform. <a href="{{ embed.url }}" target="_blank">Open source</a></div>
+      {% endif %}
+    </div>
+    <details class="card small">
+      <summary><b>+ Add a clip by hand</b></summary>
+      <form method="post" action="/sources/{{ src.id }}/clips" class="stack">
+        <div class="row"><input name="start" placeholder="start mm:ss" required><input name="end" placeholder="end mm:ss" required></div>
+        <input name="title" placeholder="title"><input name="hook" placeholder="on-screen hook">
+        <button class="sm">Add clip</button>
+      </form>
+    </details>
+  </div>
+
+  <div class="clips-col">
+    {% for c in clips %}
+    <div class="card clip {{ c.status }}" id="clip{{ c.id }}">
+      <div class="row between">
+        <div class="row">
+          <span class="score" title="AI score + audience signals">{{ c.score|round|int }}</span>
+          <div>
+            <b>{{ c.title or 'Untitled' }}</b>
+            <div class="muted small">{{ c.start|ts }} → {{ c.end|ts }} · {{ c.duration|round|int }}s · {{ c.origin }} · <span class="st {{ c.status }}">{{ c.status }}</span></div>
+          </div>
+        </div>
+        <button class="sm ghost" onclick="preview({{ c.start }}, {{ c.end }})">▶ Preview</button>
+      </div>
+      {% if c.hook %}<div class="hook">"{{ c.hook }}"</div>{% endif %}
+      {% if c.reason %}<div class="small"><span class="muted">Why:</span> {{ c.reason }}</div>{% endif %}
+      {% if c.transcript %}<details class="small"><summary class="muted">Transcript</summary><p class="transcript">{{ c.transcript }}</p></details>{% endif %}
+      {% if c.error %}<div class="err small trunc">{{ c.error }}</div>{% endif %}
+      <details class="small edit">
+        <summary class="muted">Edit</summary>
+        <form method="post" action="/clips/{{ c.id }}" class="stack">
+          <div class="row"><label>Start <input name="start" value="{{ c.start|ts }}"></label><label>End <input name="end" value="{{ c.end|ts }}"></label>
+            <label>Layout <select name="layout">{% for l in LAYOUTS %}<option {% if l==c.layout %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+            <label title="crop layout: horizontal focus">Focus <input name="crop_x" type="number" step="0.05" min="0" max="1" value="{{ c.crop_x }}"></label></div>
+          <label>Title <input name="title" value="{{ c.title }}"></label>
+          <label>Hook (on-screen) <input name="hook" value="{{ c.hook }}"></label>
+          <label>Context / commentary <input name="context_note" value="{{ c.context_note }}"></label>
+          <label>Caption <textarea name="caption_text" rows="2">{{ c.caption_text }}</textarea></label>
+          <label>Hashtags <input name="hashtags" value="{{ c.hashtags }}"></label>
+          <input type="hidden" name="captions_present" value="1">
+          <label class="inline"><input type="checkbox" name="captions" {% if c.captions %}checked{% endif %}> burn-in captions</label>
+          <div class="row"><button class="sm ghost" name="action" value="save">Save</button>
+            {% if c.status in ('rendered','failed') %}<button class="sm" name="action" value="rerender">Save & re-render</button>{% endif %}</div>
+        </form>
+      </details>
+      <div class="row actions">
+        {% if c.status in ('suggested','rejected') %}
+          <form method="post" action="/clips/{{ c.id }}"><button name="action" value="approve">✓ Approve & render</button></form>
+        {% endif %}
+        {% if c.status == 'suggested' %}<form method="post" action="/clips/{{ c.id }}"><button class="ghost" name="action" value="reject">✕ Reject</button></form>{% endif %}
+        {% if c.status == 'rejected' %}<form method="post" action="/clips/{{ c.id }}"><button class="ghost" name="action" value="restore">Restore</button></form>{% endif %}
+        {% if c.status == 'rendered' %}<a class="btn" href="/queue#clip{{ c.id }}">→ Publish</a>{% endif %}
+      </div>
+    </div>
+    {% else %}
+    <div class="card muted">No clip suggestions yet.{% if src.status in ('new','failed') %} Hit <b>Analyze</b>.{% endif %}</div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  const player = document.getElementById('player');
+  const twitchId = player && player.dataset.twitch;
+  function twitchSrc(t) {
+    const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = Math.floor(t % 60);
+    return `https://player.twitch.tv/?video=v${twitchId}&parent=${location.hostname}&time=${h}h${m}m${s}s&autoplay=true`;
+  }
+  if (twitchId) player.src = twitchSrc(0);
+  function preview(start, end) {
+    if (!player) return;
+    if (twitchId) { player.src = twitchSrc(start); }
+    else { player.src = player.src.split('?')[0] + `?autoplay=1&start=${Math.floor(start)}&end=${Math.ceil(end)}&enablejsapi=1`; }
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  }
+  {% if src.status in ('queued','analyzing') %}setTimeout(() => location.reload(), 6000);{% endif %}
+</script>
+{% endblock %}

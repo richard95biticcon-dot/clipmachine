@@ -1,0 +1,52 @@
+"""CLI: python -m clipmachine <command>"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="clipmachine")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("serve", help="web dashboard + background worker")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--no-worker", action="store_true", help="run the worker separately")
+    sub.add_parser("worker", help="background worker only")
+    d = sub.add_parser("discover", help="run discovery for all niches now")
+    d.add_argument("--niche", type=int)
+    a = sub.add_parser("analyze", help="analyze a source id synchronously")
+    a.add_argument("source_id", type=int)
+    r = sub.add_parser("render", help="render a clip id synchronously")
+    r.add_argument("clip_id", type=int)
+    args = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    if args.cmd == "serve":
+        import uvicorn
+
+        if args.no_worker:
+            os.environ["CM_RUN_WORKER"] = "0"
+        uvicorn.run("clipmachine.web.app:app", host=args.host, port=args.port)
+    elif args.cmd == "worker":
+        from .worker import loop
+
+        loop()
+    elif args.cmd == "discover":
+        from .discovery import discover_all, discover_niche
+
+        print(json.dumps(discover_niche(args.niche) if args.niche else discover_all(), indent=2, default=str))
+    elif args.cmd == "analyze":
+        from .pipeline import analyze_source
+
+        print(f"{analyze_source(args.source_id)} candidates")
+    elif args.cmd == "render":
+        from .pipeline import render_clip
+
+        print(render_clip(args.clip_id))
+
+
+if __name__ == "__main__":
+    main()
