@@ -69,6 +69,11 @@ class Settings:
     google_client_secrets: Path = field(
         default_factory=lambda: Path(_env("GOOGLE_CLIENT_SECRETS", str(ROOT / "client_secret.json")))
     )
+    # Meta (Instagram + Facebook one-click publishing): your own Meta developer app.
+    meta_app_id: str = field(default_factory=lambda: _env("META_APP_ID"))
+    meta_app_secret: str = field(default_factory=lambda: _env("META_APP_SECRET"))
+    meta_config_id: str = field(default_factory=lambda: _env("META_LOGIN_CONFIG_ID"))  # Facebook Login for Business
+    meta_api_version: str = field(default_factory=lambda: _env("META_API_VERSION", "v27.0"))
     # Alternative to the JSON file: paste the OAuth client's ID + secret into .env.
     google_client_id: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
     google_client_secret: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET"))

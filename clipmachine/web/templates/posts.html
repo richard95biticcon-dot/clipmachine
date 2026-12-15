@@ -8,11 +8,14 @@
   {% for p in posts %}{% set c = clips.get(p.clip_id) %}{% set a = accounts.get(p.account_id) %}
   <tr>
     <td>{{ p.id }}</td>
-    <td class="trunc">{{ c.title if c else p.clip_id }}</td>
+    <td class="trunc">{% if p.carousel_id %}📚 <a href="/carousels/{{ p.carousel_id }}">{{ cars[p.carousel_id].title if p.carousel_id in cars else 'carousel' }}</a>{% else %}{{ c.title if c else p.clip_id }}{% endif %}
+      {% if p.auto %}<span class="pill" title="scheduled by autopilot">🤖</span>{% endif %}{% if p.trial %}<span class="pill" title="Instagram trial reel">trial</span>{% endif %}</td>
     <td>{{ a.platform if a else '' }} {{ a.handle if a else '' }}</td>
     <td><span class="st {{ p.status }}">{{ p.status }}</span>{% if p.error %}<div class="err small trunc">{{ p.error }}</div>{% endif %}</td>
     <td class="small">
+      {% if p.status == 'queued' and p.scheduled_at %}<span class="muted">⏰ {{ p.scheduled_at|local }}</span>{% endif %}
       {% if p.id in exports %}<a href="{{ exports[p.id] }}.mp4" download>video</a> · <a href="{{ exports[p.id] }}.txt" target="_blank">caption</a>{% endif %}
+      {% if p.id in zips and p.status == 'exported' %}<a href="{{ zips[p.id] }}" download>carousel ZIP</a>{% endif %}
       {% if p.external_url %} <a href="{{ p.external_url }}" target="_blank">live post ↗</a>{% endif %}
     </td>
     <td>{{ p.views or '' }}</td>

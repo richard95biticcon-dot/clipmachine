@@ -162,6 +162,9 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
         src.status = "ready"
         s.add(src)
         s.commit()
+    from . import autopilot
+
+    autopilot.after_analysis(src.id)
     return len(cands)
 
 
@@ -273,6 +276,9 @@ def render_clip(clip_id: int) -> Path:
     ))
     clip.render_path, clip.status = str(out), "rendered"
     _save(clip)
+    from . import autopilot
+
+    autopilot.after_render(clip.id)
     return out
 
 
@@ -290,15 +296,23 @@ def posted_last_24h(account_id: int) -> int:
 
 
 def publish_post(post_id: int) -> str:
-    from .publish import get_publisher
+    from .publish import get_publisher, ready
 
     with session() as s:
         post = s.get(Post, post_id)
-        clip = s.get(Clip, post.clip_id)
         account = s.get(Account, post.account_id)
+    if account is None:
+        raise PermissionError("The account for this post was removed.")
+    if not ready(account):
+        raise PermissionError(f"{account.platform} {account.handle} isn't connected: open Connections and connect it, then Retry.")
+    if post.carousel_id:
+        return _publish_carousel_post(post, account)
+
+    with session() as s:
+        clip = s.get(Clip, post.clip_id)
         src = s.get(Source, clip.source_id)
         creator = s.get(Creator, src.creator_id) if src.creator_id else None
-        niche = s.get(Niche, account.niche_id)
+        niche = s.get(Niche, src.niche_id)
 
     rights = source_rights(src, creator)
     if rights not in RIGHTS:
@@ -307,11 +321,7 @@ def publish_post(post_id: int) -> str:
         )
     if clip.status != "rendered" or not Path(clip.render_path).exists():
         raise RuntimeError("clip is not rendered yet")
-    if posted_last_24h(account.id) >= account.daily_cap:
-        enqueue("publish_post", post.id, run_after=utcnow() + timedelta(hours=1))
-        post.status = "queued"
-        post.error = f"daily cap {account.daily_cap} reached; retrying in 1h"
-        _save(post)
+    if _defer_if_capped(post, account):
         return "deferred"
 
     tags = list(dict.fromkeys(t.lstrip("#") for t in (clip.hashtags + " " + (niche.default_hashtags if niche else "")).replace(",", " ").split() if t))
@@ -324,3 +334,47 @@ def publish_post(post_id: int) -> str:
     post.posted_at = utcnow()
     _save(post)
     return result.status
+
+
+def _defer_if_capped(post: Post, account: Account) -> bool:
+    if posted_last_24h(account.id) < account.daily_cap:
+        return False
+    enqueue("publish_post", post.id, run_after=utcnow() + timedelta(hours=1))
+    post.status = "queued"
+    post.error = f"daily cap {account.daily_cap} reached; retrying in 1h"
+    _save(post)
+    return True
+
+
+def _publish_carousel_post(post: Post, account: Account) -> str:
+    from .carousel import export_carousel
+    from .db import Carousel, CarouselSlide
+    from .publish import get_publisher
+
+    with session() as s:
+        car = s.get(Carousel, post.carousel_id)
+        src = s.get(Source, car.source_id)
+        creator = s.get(Creator, src.creator_id) if src.creator_id else None
+        slides = s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == car.id).order_by(CarouselSlide.position)).all()
+    zip_path = export_carousel(car.id)  # checks rights + that every slide is rendered
+    if account.platform != "instagram":
+        raise PermissionError("Carousels go to Instagram accounts only.")
+    if _defer_if_capped(post, account):
+        return "deferred"
+    credit = (creator.name if creator else src.channel) or ""
+    caption = "\n\n".join(x for x in (car.caption_text, f"Credit: {credit}" if credit else "",
+                                       " ".join(f"#{t}" for t in car.hashtags.split() if t)) if x)
+    post.status = "publishing"
+    _save(post)
+    publisher = get_publisher(account.publisher)
+    if hasattr(publisher, "publish_carousel"):
+        result = publisher.publish_carousel(car, [Path(sl.render_path) for sl in slides], account, caption)
+        post.status, post.external_url = result.status, result.external_url
+    else:  # download & post: the ZIP is the package
+        post.status, post.external_url = "exported", ""
+        post.error = ""
+        _save(post)
+        log.info("carousel %s exported for manual posting: %s", car.id, zip_path)
+    post.posted_at, post.error = utcnow(), ""
+    _save(post)
+    return post.status

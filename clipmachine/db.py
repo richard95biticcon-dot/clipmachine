@@ -41,6 +41,12 @@ class Niche(SQLModel, table=True):
     style_prompt: str = ""
     default_hashtags: str = ""
     keywords: str = ""  # comma-separated: used for live / trending search
+    # Autopilot (mass clipping): analyze -> approve -> render -> schedule, within limits.
+    autopilot: bool = False
+    auto_min_score: int = 75  # clips scoring at least this are approved automatically
+    auto_per_source: int = 3  # max clips approved per video
+    auto_daily_analyses: int = 10  # max videos analyzed per day by autopilot
+    auto_publish: bool = False  # schedule approved clips to this niche's direct-posting pages
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -76,8 +82,12 @@ class Account(SQLModel, table=True):
     handle: str
     angle: str = ""  # what this page is about, e.g. "best of <streamer>" / "money advice clips"
     creator_id: Optional[int] = Field(default=None, foreign_key="creator.id")  # dedicated page
-    publisher: str = "manual"  # manual | youtube_api
-    token_file: str = ""  # OAuth token path for API publishers
+    publisher: str = "manual"  # manual | youtube_api | meta_instagram | meta_facebook
+    token_file: str = ""  # OAuth token path for API publishers (YouTube)
+    external_id: str = ""  # YouTube channel id / Instagram user id / Facebook Page id
+    access_token: str = ""  # Meta Page access token (long-lived), stored locally only
+    page_id: str = ""  # Instagram: the linked Facebook Page (used to host carousel images)
+    avatar: str = ""
     daily_cap: int = 3
     active: bool = True
     created_at: datetime = Field(default_factory=utcnow)
@@ -121,7 +131,8 @@ class Clip(SQLModel, table=True):
     context_note: str = ""  # added commentary/context (originality layer)
     transcript: str = ""
     score: float = 0.0
-    origin: str = "ai"  # ai | community_clip | manual
+    origin: str = "ai"  # ai | community_clip | manual | live
+    auto: bool = False  # approved by autopilot
     layout: str = "blur"
     crop_x: float = 0.5  # horizontal focus for "crop" layout, 0..1
     captions: bool = True
@@ -140,10 +151,13 @@ class Clip(SQLModel, table=True):
 
 class Post(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
-    clip_id: int = Field(foreign_key="clip.id", index=True)
+    clip_id: int = Field(default=0, index=True)  # 0 for carousel posts
+    carousel_id: Optional[int] = Field(default=None, index=True)
     account_id: int = Field(foreign_key="account.id", index=True)
     # queued -> publishing -> posted | exported | failed
     status: str = "queued"
+    trial: bool = False  # Instagram trial reel: shown to non-followers first
+    auto: bool = False  # scheduled by autopilot
     scheduled_at: Optional[datetime] = None
     external_url: str = ""
     error: str = ""

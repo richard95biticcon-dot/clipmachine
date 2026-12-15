@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Connections · Clip Machine{% endblock %}
+{% block body %}
+<h1>🔗 Connections</h1>
+<p class="muted">Connect the pages you already have. ⚡ pages post directly from the app; 📦 pages get a ready-to-post download.</p>
+{% if connected %}<div class="card banner ok-b">✅ Connected {{ connected }}.</div>{% endif %}
+
+{% if found %}
+<section class="card hint">
+  <h3>Pages found on your Facebook login</h3>
+  <form method="post" action="/connections/meta/add" class="stack">
+    <input type="hidden" name="state" value="{{ meta_state }}">
+    {% for f in found %}
+    <label class="acct">
+      <input type="checkbox" name="pick" value="{{ f.platform }}:{{ f.external_id }}" checked>
+      {% if f.avatar %}<img src="{{ f.avatar }}" class="av" alt="">{% else %}<span class="av ph">{{ f.platform[:2]|upper }}</span>{% endif %}
+      <span><b>{{ f.handle }}</b> <span class="muted small">{{ 'Instagram (professional)' if f.platform == 'instagram' else 'Facebook Page' }}{% if f.already %} · already connected: this refreshes it{% endif %}</span></span>
+    </label>
+    {% endfor %}
+    <label>Add them to niche <select name="niche_id">{% for n in niches %}<option value="{{ n.id }}" {% if n.id == default_niche %}selected{% endif %}>{{ n.name }}</option>{% endfor %}</select></label>
+    <button>Connect selected</button>
+  </form>
+  <p class="small muted">Don't see an Instagram account? It must be a professional (Creator/Business) account linked to one of these Facebook Pages.</p>
+</section>
+{% endif %}
+
+<section class="card">
+  <h3>Your pages ({{ accounts|length }})</h3>
+  <table>
+    <tr><th></th><th>Page</th><th>Status</th><th>Niche</th><th>Posts/day</th><th></th></tr>
+    {% for a in accounts %}{% set ok = account_ready(a) %}
+    <tr>
+      <td>{% if a.avatar %}<img src="{{ a.avatar }}" class="av" alt="">{% else %}<span class="av ph">{{ a.platform[:2]|upper }}</span>{% endif %}</td>
+      <td><b>{{ a.handle }}</b><div class="muted small">{{ a.platform }}</div></td>
+      <td class="small">{% if a.publisher == 'manual' %}📦 download &amp; post{% elif ok %}<span class="ok-t">⚡ connected</span>{% else %}<span class="err">needs connecting</span>
+        {% if a.publisher == 'youtube_api' %} · <a href="/accounts/{{ a.id }}/connect">connect</a>{% else %} · <a href="/connections/meta?niche_id={{ a.niche_id }}">reconnect</a>{% endif %}{% endif %}</td>
+      <td colspan="3">
+        <form method="post" action="/accounts/{{ a.id }}" class="row small">
+          <select name="niche_id">{% for n in niches %}<option value="{{ n.id }}" {% if n.id == a.niche_id %}selected{% endif %}>{{ n.name }}</option>{% endfor %}</select>
+          <input name="daily_cap" type="number" min="1" max="50" value="{{ a.daily_cap }}" style="width:5em" title="Max posts per day">
+          <input type="hidden" name="active_present" value="1"><label class="inline"><input type="checkbox" name="active" {% if a.active %}checked{% endif %}> on</label>
+          <button class="sm ghost">Save</button>
+          <button class="sm ghost" name="action" value="delete" onclick="return confirm('Disconnect {{ a.handle }}?')">✕</button>
+        </form>
+      </td>
+    </tr>
+    {% else %}<tr><td colspan="6" class="muted">Nothing connected yet: use the cards below.</td></tr>{% endfor %}
+  </table>
+</section>
+
+{% if not niches %}<div class="card hint">Create a niche first (dashboard): every page belongs to a niche.</div>{% else %}
+<div class="conn-grid">
+  <section class="card">
+    <h3>▶ YouTube</h3>
+    <p class="small muted">Sign in with Google and pick the channel. Shorts upload directly.</p>
+    {% if google_ready %}
+    <form method="post" action="/connections/youtube" class="stack small">
+      <label>Niche <select name="niche_id">{% for n in niches %}<option value="{{ n.id }}" {% if n.id == default_niche %}selected{% endif %}>{{ n.name }}</option>{% endfor %}</select></label>
+      <button>Connect a YouTube channel</button>
+    </form>
+    <p class="small muted">Uploads stay private until Google approves your API project (audit). Sign-in expires weekly while the Google app is in "Testing".</p>
+    {% else %}
+    <p class="small err">Needs your Google OAuth client: add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env (redirect URI <code>{{ redirect_google }}</code>).</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>📸 Instagram + 📘 Facebook</h3>
+    <p class="small muted">One Facebook login finds all your Pages and the Instagram professional accounts linked to them. Reels, carousels and Facebook Reels post directly.</p>
+    {% if meta_ready %}
+    <form method="get" action="/connections/meta" class="stack small">
+      <label>Niche <select name="niche_id">{% for n in niches %}<option value="{{ n.id }}" {% if n.id == default_niche %}selected{% endif %}>{{ n.name }}</option>{% endfor %}</select></label>
+      <button>Connect with Facebook</button>
+    </form>
+    {% else %}
+    <div class="small">
+      <p class="err">Needs your Meta app (one time, ~10 minutes):</p>
+      <ol>
+        <li>developers.facebook.com/apps → <b>Create app</b> → use case for managing <b>Instagram content</b> and <b>Pages</b> (Instagram API with Facebook Login).</li>
+        <li>Add <b>Facebook Login</b> → Settings → Valid OAuth Redirect URI: <code>{{ redirect_meta }}</code></li>
+        <li>App settings → Basic: copy <b>App ID</b> and <b>App secret</b> into .env as <code>META_APP_ID</code> / <code>META_APP_SECRET</code>, restart.</li>
+      </ol>
+      <p class="muted">Keep the app in Development mode: it works for your own Pages without Meta's review.</p>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>🎵 TikTok (and anything else)</h3>
+    <p class="small muted">Download &amp; post for now: the app prepares the video + caption, you post from your phone. (Direct TikTok posting needs a TikTok-audited app or a paid posting service.)</p>
+    <form method="post" action="/connections/manual" class="stack small">
+      <div class="row">
+        <label>Platform <select name="platform"><option>tiktok</option><option>instagram</option><option>youtube</option><option>other</option></select></label>
+        <label>Handle <input name="handle" placeholder="@yourpage" required></label>
+      </div>
+      <label>Niche <select name="niche_id">{% for n in niches %}<option value="{{ n.id }}" {% if n.id == default_niche %}selected{% endif %}>{{ n.name }}</option>{% endfor %}</select></label>
+      <button class="ghost">Add page</button>
+    </form>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,41 @@
+{% macro dialog(id, action, accounts, niches, kind='clip', clip=None, default_niche=None) %}
+<dialog id="{{ id }}" class="pubdlg">
+  <form method="post" action="{{ action }}" class="stack" onsubmit="return prepareWhen(this)">
+    <div class="row between">
+      <h3>{{ {'clip': '🚀 Publish clip', 'carousel': '🚀 Publish carousel', 'bulk': '⚡ Auto-schedule all ready clips'}[kind] }}</h3>
+      <button type="button" class="sm ghost" onclick="this.closest('dialog').close()">✕</button>
+    </div>
+    {% if kind == 'bulk' %}<p class="small muted">Every rendered clip that isn't posted yet gets spread across the pages you pick: each page's next free slots between 9 AM and 11 PM, within its daily limit.</p>{% endif %}
+    <div class="small muted">Where should it go?</div>
+    <div class="acct-list">
+    {% for a in accounts %}
+      {% set ok = account_ready(a) %}
+      {% set fits = (kind != 'carousel' or a.platform == 'instagram') and not (kind == 'clip' and clip and a.publisher == 'meta_facebook' and clip.duration > 90) %}
+      <label class="acct {{ '' if ok and fits else 'off' }}">
+        <input type="checkbox" name="account_id" value="{{ a.id }}" {% if not (ok and fits) %}disabled{% elif default_niche is none or a.niche_id == default_niche %}checked{% endif %}>
+        {% if a.avatar %}<img src="{{ a.avatar }}" class="av" alt="">{% else %}<span class="av ph">{{ a.platform[:2]|upper }}</span>{% endif %}
+        <span class="grow"><b>{{ a.handle }}</b> <span class="muted small">{{ a.platform }}{% if a.niche_id in niches %} · {{ niches[a.niche_id].name }}{% endif %}</span><br>
+          <span class="small">{% if not fits %}<span class="muted">{{ 'carousels go to Instagram' if kind == 'carousel' else 'Facebook Reels max 90 s' }}</span>{% elif not ok %}<a href="/connections">connect first</a>{% elif a.publisher == 'manual' %}📦 download &amp; post yourself{% else %}⚡ posts directly{% endif %}</span></span>
+      </label>
+    {% else %}
+      <p class="small">No pages yet. <a href="/connections"><b>Connect your pages →</b></a></p>
+    {% endfor %}
+    </div>
+    {% if kind != 'bulk' %}
+    <div class="small muted">When?</div>
+    <div class="when">
+      <label class="inline"><input type="radio" name="w" value="now" checked> Now</label>
+      <label class="inline"><input type="radio" name="w" value="1h"> In 1 hour</label>
+      <label class="inline"><input type="radio" name="w" value="tonight"> Tonight 7 PM</label>
+      <label class="inline"><input type="radio" name="w" value="tomorrow"> Tomorrow 12 PM</label>
+      <label class="inline"><input type="radio" name="w" value="auto"> Each page's next free slot</label>
+      <label class="inline"><input type="radio" name="w" value="custom"> Pick a time: <input type="datetime-local" name="custom" onfocus="this.closest('label').querySelector('input[type=radio]').checked = true"></label>
+    </div>
+    {% endif %}
+    <input type="hidden" name="when" value="">
+    {% if kind in ('clip', 'bulk') %}<label class="inline small"><input type="checkbox" name="trial"><span>Instagram: post as a <b>trial reel</b> (shown to non-followers first; graduates to your followers if it performs)</span></label>{% endif %}
+    <div class="row"><button>{{ '⚡ Schedule them' if kind == 'bulk' else '🚀 Publish' }}</button>
+      <button type="button" class="ghost" onclick="this.closest('dialog').close()">Cancel</button></div>
+  </form>
+</dialog>
+{% endmacro %}

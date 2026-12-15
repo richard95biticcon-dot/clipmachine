@@ -87,6 +87,24 @@
     </form>
   </section>
 
+  <section class="card autopilot {{ 'on' if niche.autopilot }}">
+    <div class="row between">
+      <h3>🤖 Autopilot (mass clipping) {% if niche.autopilot %}<span class="pill ok">ON</span>{% else %}<span class="pill">off</span>{% endif %}</h3>
+      <form method="post" action="/niches/{{ niche.id }}/analyze-all"><button class="sm ghost" title="Analyze every new video from creators you have rights to">Analyze all new ({{ eligible_new }}) <span class="price">~{{ eligible_cost|usd }}</span></button></form>
+    </div>
+    <form method="post" action="/niches/{{ niche.id }}/autopilot" class="stack small">
+      <label class="inline"><input type="checkbox" name="autopilot" {% if niche.autopilot %}checked{% endif %}> Analyze new videos automatically (only creators marked campaign / permission / own)</label>
+      <div class="row wrap">
+        <label>Max videos / day <input name="auto_daily_analyses" type="number" min="0" max="200" value="{{ niche.auto_daily_analyses }}"></label>
+        <label>Auto-approve clips scoring ≥ <input name="auto_min_score" type="number" min="0" max="100" value="{{ niche.auto_min_score }}"></label>
+        <label>Max clips per video <input name="auto_per_source" type="number" min="1" max="10" value="{{ niche.auto_per_source }}"></label>
+      </div>
+      <label class="inline"><input type="checkbox" name="auto_publish" {% if niche.auto_publish %}checked{% endif %}> Also schedule them to this niche's ⚡ direct-posting pages ({{ direct_pages }} connected), spread through the day within each page's daily limit</label>
+      <div class="row between"><span class="muted">At most ~{{ autopilot_ceiling|usd }}/day of AI (≈ {{ niche.auto_daily_analyses }} × 1.5 h videos); the daily cap (${{ '%.0f'|format(settings.claude_daily_cap_usd) }}) always applies. Today: {{ analyzed_today }} analyzed.</span>
+        <button class="sm">Save autopilot</button></div>
+    </form>
+  </section>
+
   <section class="row between">
     <h2>Source feed</h2>
     <div class="small"><a href="?show=active" class="{{ 'b' if show=='active' }}">active</a> · <a href="?show=all" class="{{ 'b' if show=='all' }}">all</a></div>
@@ -137,7 +155,7 @@
         <label>Campaign rules <textarea name="campaign_rules" rows="2">{{ c.campaign_rules }}</textarea></label>
         <label>Default layout <select name="default_layout">{% for l in LAYOUTS %}<option {% if l==c.default_layout %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
         <label>Facecam rect x,y,w,h (0-1, for stack) <input name="facecam_rect" value="{{ c.facecam_rect }}" placeholder="0.72,0.66,0.27,0.32"></label>
-        <label class="inline"><input type="checkbox" name="active" {% if c.active %}checked{% endif %}> active</label>
+        <input type="hidden" name="active_present" value="1"><label class="inline"><input type="checkbox" name="active" {% if c.active %}checked{% endif %}> active</label>
         <label class="inline" title="Record this creator while live and auto-clip big moments"><input type="checkbox" name="live_clip" {% if c.live_clip %}checked{% endif %}> 🔴 live clipping</label>
         <div class="row"><button class="sm">Save</button><button class="sm ghost" name="action" value="delete" onclick="return confirm('Remove creator?')">Remove</button></div>
       </form>
@@ -171,14 +189,14 @@
         <label>Angle <input name="angle" value="{{ a.angle }}"></label>
         <label>Publisher <select name="publisher">{% for k, v in PUBLISHERS.items() %}{% if k=='manual' or a.platform=='youtube' %}<option value="{{ k }}" {% if k==a.publisher %}selected{% endif %}>{{ v }}</option>{% endif %}{% endfor %}</select></label>
         <label>Daily cap <input name="daily_cap" type="number" value="{{ a.daily_cap }}"></label>
-        <label class="inline"><input type="checkbox" name="active" {% if a.active %}checked{% endif %}> active</label>
+        <input type="hidden" name="active_present" value="1"><label class="inline"><input type="checkbox" name="active" {% if a.active %}checked{% endif %}> active</label>
         <div class="row"><button class="sm">Save</button>
           {% if a.publisher=='youtube_api' %}<a class="btn sm" href="/accounts/{{ a.id }}/connect">{{ 'Reconnect' if a.token_file else 'Connect YouTube' }}</a>{% endif %}
           <button class="sm ghost" name="action" value="delete" onclick="return confirm('Remove account?')">Remove</button></div>
       </form>
     </details>
     {% else %}<p class="muted small">Create your pages on each platform, then add them here.</p>{% endfor %}
-    <p class="small"><a href="/setup/accounts?niche_id={{ niche.id }}">🧭 Need pages? Step-by-step + Claude in Chrome prompts</a></p>
+    <p class="small"><a href="/connections?niche_id={{ niche.id }}">🔗 Connect YouTube, Instagram, Facebook or TikTok pages</a></p>
     <details>
       <summary class="small"><b>+ Add account</b></summary>
       <form method="post" action="/niches/{{ niche.id }}/accounts" class="stack small">

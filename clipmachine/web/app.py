@@ -94,7 +94,20 @@ def _media_url(path: str) -> str:
     return ""
 
 
-templates.env.globals.update(carousel_hint=_carousel_hint, media_url=_media_url)
+def _ready(account) -> bool:
+    from ..publish import ready
+
+    return ready(account)
+
+
+def _local(d) -> str:
+    from ..schedule import local_label
+
+    return local_label(d)
+
+
+templates.env.globals.update(carousel_hint=_carousel_hint, media_url=_media_url, account_ready=_ready)
+templates.env.filters["local"] = _local
 templates.env.globals.update(RIGHTS=RIGHTS, RIGHTS_ALL=RIGHTS_ALL, LAYOUTS=LAYOUTS, PUBLISHERS=PUBLISHERS,
                              PUBLISH_PLATFORMS=PUBLISH_PLATFORMS, PRESETS=PRESETS)
 
@@ -168,15 +181,6 @@ def dashboard(request: Request):
                                                                   "spend": costs.summary()})
 
 
-@app.get("/setup/accounts")
-def setup_accounts(request: Request, niche_id: int | None = None):
-    from ..setup_prompts import PROMPTS
-
-    with session() as s:
-        niche = s.get(Niche, niche_id) if niche_id else s.exec(select(Niche).order_by(Niche.id)).first()
-    return templates.TemplateResponse(request, "setup_accounts.html", {"prompts": PROMPTS, "niche": niche})
-
-
 @app.get("/setup/check")
 def setup_check(request: Request):
     from ..setup_check import run_all
@@ -230,7 +234,21 @@ def niche_page(request: Request, niche_id: int, show: str = "active"):
         "sugg_videos": sorted((x for x in sugg if x.kind == "video"), key=lambda x: -x.views)[:12],
         "suggest_running": sg.is_running(niche_id), "suggest_errors": sg.last_errors(niche_id),
         "quota": sg.quota_estimate(len(sg.terms_for(niche))), "per_hour": costs.estimate_analyze(3600),
+        **_autopilot_context(niche, sources, cmap),
     })
+
+
+def _autopilot_context(niche: Niche, sources: list, cmap: dict) -> dict:
+    from .. import autopilot
+
+    eligible = [s for s in sources if s.status == "new" and s.kind in ("vod", "upload", "clip")
+                and ((cmap.get(s.creator_id) and cmap[s.creator_id].rights in RIGHTS)
+                     or (not s.creator_id and s.meta.get("rights") in RIGHTS))]
+    return {
+        "eligible_new": len(eligible), "eligible_cost": sum(costs.estimate_analyze(s.duration) for s in eligible),
+        "direct_pages": len(autopilot.direct_accounts(niche.id)), "autopilot_ceiling": autopilot.daily_cost_ceiling(niche),
+        "analyzed_today": autopilot.analyzed_today(niche.id),
+    }
 
 
 @app.post("/niches/{niche_id}/suggest")
@@ -344,8 +362,9 @@ async def update_creator(request: Request, creator_id: int):
                     setattr(c, k, f[k])
             if "cpm_usd" in f:
                 c.cpm_usd = float(f["cpm_usd"] or 0)
-            c.active = f.get("active", "on") == "on"
-            c.live_clip = f.get("live_clip") == "on"
+            if "active_present" in f:
+                c.active = f.get("active") == "on"
+                c.live_clip = f.get("live_clip") == "on"
             s.add(c)
         s.commit()
     return _back(request)
@@ -375,9 +394,12 @@ async def update_account(request: Request, account_id: int):
             for k in ("handle", "angle", "publisher"):
                 if k in f:
                     setattr(a, k, f[k])
+            if f.get("niche_id"):
+                a.niche_id = int(f["niche_id"])
             if "daily_cap" in f:
                 a.daily_cap = int(f["daily_cap"] or 3)
-            a.active = f.get("active", "on") == "on"
+            if "active_present" in f:
+                a.active = f.get("active") == "on"
             s.add(a)
         s.commit()
     return _back(request)
@@ -400,15 +422,16 @@ def connect_account(account_id: int):
 def google_callback(request: Request, state: str = ""):
     from ..publish.youtube import finish_auth
 
-    account_id, token_path, title = finish_auth(state, str(request.url))
+    account_id, token_path, title, channel_id, avatar = finish_auth(state, str(request.url))
     with session() as s:
         a = s.get(Account, account_id)
         a.token_file = str(token_path)
+        a.external_id, a.avatar = channel_id or a.external_id, avatar or a.avatar
         if title:
             a.handle = title
         s.add(a)
         s.commit()
-    return RedirectResponse(f"/niches/{a.niche_id}", status_code=303)
+    return RedirectResponse("/connections?connected=youtube", status_code=303)
 
 
 @app.post("/niches/{niche_id}/discover")
@@ -556,7 +579,7 @@ async def update_clip(request: Request, clip_id: int):
 
 
 @app.get("/queue")
-def queue(request: Request):
+def queue(request: Request, err: str = "", ok: str = ""):
     with session() as s:
         clips = s.exec(select(Clip).where(Clip.status.in_(("approved", "rendering", "rendered", "failed"))).order_by(Clip.id.desc()).limit(60)).all()
         sources = {x.id: x for x in s.exec(select(Source).where(Source.id.in_([c.source_id for c in clips]))).all()}
@@ -566,27 +589,85 @@ def queue(request: Request):
     posted: dict[int, list[Post]] = {}
     for p in posts:
         posted.setdefault(p.clip_id, []).append(p)
+    with session() as s:
+        niches = {n.id: n for n in s.exec(select(Niche)).all()}
+    unposted = [c for c in clips if c.status == "rendered" and c.id not in posted]
     return templates.TemplateResponse(request, "queue.html", {
         "clips": clips, "sources": sources, "creators": creators, "accounts": accounts, "posted": posted,
-        "amap": {a.id: a for a in accounts},
+        "amap": {a.id: a for a in accounts}, "err": err, "ok": ok, "niches": niches, "unposted": unposted,
     })
+
+
+def _parse_when(when: str):
+    """'' = now, 'auto' = each account's next free slot, else an ISO time with offset from the browser."""
+    when = (when or "").strip()
+    if not when:
+        return utcnow()
+    if when == "auto":
+        return "auto"
+    d = datetime.fromisoformat(when)
+    return (d if d.tzinfo else d.astimezone()).astimezone(timezone.utc)
+
+
+def _create_posts(account_ids: list[int], when, clip_id: int = 0, carousel_id: int | None = None, trial: bool = False) -> int:
+    from ..schedule import next_slot
+
+    made = 0
+    for aid in account_ids:
+        with session() as s:
+            a = s.get(Account, aid)
+            if a is None:
+                continue
+            run_after = next_slot(a.id, a.daily_cap) if when == "auto" else when
+            p = Post(clip_id=clip_id, carousel_id=carousel_id, account_id=aid, scheduled_at=run_after,
+                     trial=trial and a.platform == "instagram")
+            s.add(p)
+            s.commit()
+            s.refresh(p)
+        enqueue("publish_post", p.id, run_after=run_after)
+        made += 1
+    return made
 
 
 @app.post("/clips/{clip_id}/publish")
 async def publish_clip(request: Request, clip_id: int):
     form = await request.form()
     account_ids = [int(x) for x in form.getlist("account_id")]
-    when = str(form.get("when") or "").strip()
-    # datetime-local has no zone: interpret it in the server's local time.
-    run_after = datetime.fromisoformat(when).astimezone(timezone.utc) if when else utcnow()
+    if not account_ids:
+        return RedirectResponse(f"/queue?err=Pick+at+least+one+account#clip{clip_id}", status_code=303)
+    n = _create_posts(account_ids, _parse_when(str(form.get("when") or "")), clip_id=clip_id,
+                      trial=form.get("trial") == "on")
+    return RedirectResponse(f"/queue?ok={n}+post(s)+scheduled#clip{clip_id}", status_code=303)
+
+
+@app.post("/carousels/{cid}/publish")
+async def publish_carousel(request: Request, cid: int):
+    form = await request.form()
+    account_ids = [int(x) for x in form.getlist("account_id")]
+    if not account_ids:
+        return RedirectResponse(f"/carousels/{cid}?err=Pick+at+least+one+Instagram+account", status_code=303)
+    n = _create_posts(account_ids, _parse_when(str(form.get("when") or "")), carousel_id=cid)
+    return RedirectResponse(f"/carousels/{cid}?ok={n}+post(s)+scheduled", status_code=303)
+
+
+@app.post("/queue/auto-schedule")
+async def auto_schedule_all(request: Request):
+    """Mass posting: every rendered clip that has no posts yet -> next free slots on the chosen accounts."""
+    from ..autopilot import schedule_clip
+
+    form = await request.form()
+    account_ids = [int(x) for x in form.getlist("account_id")]
     with session() as s:
-        for aid in account_ids:
-            p = Post(clip_id=clip_id, account_id=aid, scheduled_at=run_after)
-            s.add(p)
-            s.commit()
-            s.refresh(p)
-            enqueue("publish_post", p.id, run_after=run_after)
-    return _back(request, "/queue")
+        accounts = [a for a in (s.get(Account, i) for i in account_ids) if a]
+        posted_ids = {p.clip_id for p in s.exec(select(Post)).all()}
+        clips = s.exec(select(Clip).where(Clip.status == "rendered")).all()
+    if not accounts:
+        return RedirectResponse("/queue?err=Pick+at+least+one+account", status_code=303)
+    made = 0
+    for c in clips:
+        if c.id not in posted_ids:
+            made += len(schedule_clip(c.id, accounts, auto=False, trial=form.get("trial") == "on"))
+    return RedirectResponse(f"/queue?ok={made}+post(s)+spread+across+your+pages", status_code=303)
 
 
 @app.get("/posts")
@@ -594,16 +675,20 @@ def posts_page(request: Request):
     with session() as s:
         posts = s.exec(select(Post).order_by(Post.id.desc()).limit(200)).all()
         clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_([p.clip_id for p in posts]))).all()}
+        cars = {c.id: c for c in s.exec(select(Carousel).where(Carousel.id.in_([p.carousel_id for p in posts if p.carousel_id]))).all()}
         accounts = {a.id: a for a in s.exec(select(Account)).all()}
-    exports = {}
+    exports, zips = {}, {}
     for p in posts:
-        if p.status == "exported":
+        if p.carousel_id and p.carousel_id in cars and cars[p.carousel_id].export_path:
+            zips[p.id] = _media_url(cars[p.carousel_id].export_path)
+        elif p.status == "exported":
             a = accounts.get(p.account_id)
             from ..publish.manual import _slug
 
             folder = f"{a.platform}_{_slug(a.handle)}" if a else ""
             exports[p.id] = f"/media/exports/{folder}/post{p.id}_clip{p.clip_id}"
-    return templates.TemplateResponse(request, "posts.html", {"posts": posts, "clips": clips, "accounts": accounts, "exports": exports})
+    return templates.TemplateResponse(request, "posts.html", {"posts": posts, "clips": clips, "accounts": accounts,
+                                                              "exports": exports, "cars": cars, "zips": zips})
 
 
 @app.post("/posts/{post_id}")
@@ -747,9 +832,14 @@ def carousel_page(request: Request, cid: int):
         slides = s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == cid).order_by(CarouselSlide.position)).all()
         src = s.get(Source, car.source_id)
         creator = s.get(Creator, src.creator_id) if src and src.creator_id else None
+    with session() as s:
+        accounts = s.exec(select(Account).where(Account.active == True)).all()  # noqa: E712
+        niches = {n.id: n for n in s.exec(select(Niche)).all()}
+        posts = s.exec(select(Post).where(Post.carousel_id == cid)).all()
     return templates.TemplateResponse(request, "carousel.html", {
         "car": car, "slides": slides, "src": src, "creator": creator, "spent": costs.spent_on_source(car.source_id),
-        "zip_url": _media_url(car.export_path) if car.export_path else "",
+        "zip_url": _media_url(car.export_path) if car.export_path else "", "accounts": accounts, "niches": niches,
+        "posts": posts, "amap": {a.id: a for a in accounts},
     })
 
 
@@ -857,6 +947,162 @@ async def add_slide(request: Request, cid: int):
         s.commit()
     _restamp_carousel(cid)
     return RedirectResponse(f"/carousels/{cid}", status_code=303)
+
+
+# --- Connections ----------------------------------------------------------------------------
+
+
+@app.get("/connections")
+def connections(request: Request, meta: str = "", niche_id: int | None = None, err: str = "", connected: str = ""):
+    from ..publish import meta as meta_pub
+    from ..publish.youtube import client_config
+
+    with session() as s:
+        accounts = s.exec(select(Account).order_by(Account.platform, Account.id)).all()
+        niches = s.exec(select(Niche).order_by(Niche.id)).all()
+    try:
+        google_ready = client_config() is not None
+    except (ValueError, OSError):
+        google_ready = False
+    known = {(a.platform, a.external_id) for a in accounts if a.external_id}
+    found = [dict(f, already=(f["platform"], f["external_id"]) in known) for f in meta_pub.found_pages.get(meta, [])]
+    return templates.TemplateResponse(request, "connections.html", {
+        "accounts": accounts, "niches": niches, "nmap": {n.id: n for n in niches}, "google_ready": google_ready,
+        "meta_ready": meta_pub.configured(), "found": found, "meta_state": meta, "err": err, "connected": connected,
+        "default_niche": niche_id or (niches[0].id if niches else None), "redirect_meta": meta_pub.redirect_uri(),
+        "redirect_google": settings.base_url.rstrip("/") + "/oauth/google/callback",
+    })
+
+
+@app.post("/connections/youtube")
+async def connect_youtube(request: Request):
+    f = await _form(request)
+    with session() as s:
+        a = Account(niche_id=int(f["niche_id"]), platform="youtube", handle="YouTube (connecting...)", publisher="youtube_api",
+                    daily_cap=int(f.get("daily_cap") or 3))
+        s.add(a)
+        s.commit()
+        s.refresh(a)
+    return RedirectResponse(f"/accounts/{a.id}/connect", status_code=303)
+
+
+@app.get("/connections/meta")
+def connect_meta(niche_id: int):
+    from ..publish.meta import MetaError, login_url
+
+    try:
+        return RedirectResponse(login_url(niche_id))
+    except MetaError as e:
+        return RedirectResponse(f"/connections?err={str(e)}", status_code=303)
+
+
+@app.get("/oauth/meta/callback")
+def meta_callback(code: str = "", state: str = "", error_description: str = "", error: str = ""):
+    from ..publish.meta import MetaError, finish_login
+
+    if error or not code:
+        return RedirectResponse(f"/connections?err=Facebook+login+cancelled:+{error_description or error}", status_code=303)
+    try:
+        state, niche_id = finish_login(code, state)
+    except (MetaError, KeyError) as e:
+        return RedirectResponse(f"/connections?err={e}", status_code=303)
+    return RedirectResponse(f"/connections?meta={state}&niche_id={niche_id}", status_code=303)
+
+
+@app.post("/connections/meta/add")
+async def add_meta_pages(request: Request):
+    from ..publish import meta as meta_pub
+
+    form = await request.form()
+    state = str(form.get("state") or "")
+    niche_id = int(form.get("niche_id") or 0)
+    chosen = set(form.getlist("pick"))
+    added = 0
+    for f in meta_pub.found_pages.get(state, []):
+        key = f"{f['platform']}:{f['external_id']}"
+        if key not in chosen:
+            continue
+        with session() as s:
+            a = s.exec(select(Account).where(Account.platform == f["platform"], Account.external_id == f["external_id"])).first()
+            if a is None:
+                a = Account(niche_id=niche_id, platform=f["platform"], handle=f["handle"], daily_cap=3)
+            a.publisher = "meta_instagram" if f["platform"] == "instagram" else "meta_facebook"
+            a.access_token, a.external_id, a.page_id = f["token"], f["external_id"], f["page_id"]
+            a.avatar, a.handle, a.active = f.get("avatar", ""), f["handle"], True
+            s.add(a)
+            s.commit()
+        added += 1
+    meta_pub.found_pages.pop(state, None)
+    return RedirectResponse(f"/connections?connected={added}+page(s)", status_code=303)
+
+
+@app.post("/connections/manual")
+async def add_manual_account(request: Request):
+    f = await _form(request)
+    if not f.get("handle"):
+        return RedirectResponse("/connections?err=Handle+required", status_code=303)
+    with session() as s:
+        s.add(Account(niche_id=int(f["niche_id"]), platform=f.get("platform", "tiktok"), handle=f["handle"],
+                      publisher="manual", daily_cap=int(f.get("daily_cap") or 3)))
+        s.commit()
+    return RedirectResponse("/connections?connected=1+page", status_code=303)
+
+
+# --- Autopilot & bulk ----------------------------------------------------------------------
+
+
+@app.post("/niches/{niche_id}/autopilot")
+async def save_autopilot(request: Request, niche_id: int):
+    f = await _form(request)
+    with session() as s:
+        n = s.get(Niche, niche_id)
+        n.autopilot = f.get("autopilot") == "on"
+        n.auto_publish = f.get("auto_publish") == "on"
+        n.auto_min_score = max(0, min(100, int(f.get("auto_min_score") or 75)))
+        n.auto_per_source = max(1, min(10, int(f.get("auto_per_source") or 3)))
+        n.auto_daily_analyses = max(0, min(200, int(f.get("auto_daily_analyses") or 10)))
+        s.add(n)
+        s.commit()
+    if f.get("autopilot") == "on":
+        from ..worker import _last_autopilot
+
+        _last_autopilot[0] = 0.0  # run on the next worker pass
+    return _back(request)
+
+
+@app.post("/niches/{niche_id}/analyze-all")
+def analyze_all(request: Request, niche_id: int):
+    """Analyze every new video from creators you have rights to."""
+    with session() as s:
+        creators = {c.id: c for c in s.exec(select(Creator).where(Creator.niche_id == niche_id)).all()}
+        rows = s.exec(select(Source).where(Source.niche_id == niche_id, Source.status == "new",
+                                           Source.kind.in_(("vod", "upload", "clip")))).all()
+        ids = []
+        for src in rows:
+            c = creators.get(src.creator_id)
+            if (c and c.rights in RIGHTS) or (not c and src.meta.get("rights") in RIGHTS):
+                src.status = "queued"
+                s.add(src)
+                ids.append(src.id)
+        s.commit()
+    for i in ids:
+        enqueue("analyze_source", i)
+    return _back(request)
+
+
+@app.post("/sources/{source_id}/approve-above")
+async def approve_above(request: Request, source_id: int):
+    f = await _form(request)
+    floor = float(f.get("min_score") or 70)
+    with session() as s:
+        clips = s.exec(select(Clip).where(Clip.source_id == source_id, Clip.status == "suggested", Clip.score >= floor)).all()
+        for c in clips:
+            c.status = "approved"
+            s.add(c)
+        s.commit()
+    for c in clips:
+        enqueue("render_clip", c.id)
+    return _back(request)
 
 
 @app.get("/api/status")

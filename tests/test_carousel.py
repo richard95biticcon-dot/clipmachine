@@ -105,7 +105,7 @@ def test_carousel_pages_and_editing(sample_video):
     plan_and_render(car.id, call=lambda system, user: (PLAN, {}))
     with TestClient(app) as client:
         page = client.get(f"/carousels/{car.id}").text
-        assert "Screenshot + quote" in page and "/media/renders/carousels/" in page and "Export for Instagram" in page
+        assert "Screenshot + quote" in page and "/media/renders/carousels/" in page and "Download ZIP" in page and "dlg-car" in page
         assert "Make carousel" in client.get(f"/sources/{src.id}").text
         assert "Carousels" in client.get("/carousels").text
         with session() as s:
@@ -127,15 +127,3 @@ def test_carousel_pages_and_editing(sample_video):
     assert moved.position == 3 and moved.headline == "New headline" and moved.status == "pending"
     assert "aren't rendered yet" in c.error  # export refused until the edits are re-rendered
     assert job.status == "pending"
-
-
-def test_account_setup_page_and_unconnected_youtube():
-    from fastapi.testclient import TestClient
-
-    from clipmachine.web.app import app
-
-    with TestClient(app) as client:
-        page = client.get("/setup/accounts").text
-    for title in ("YouTube channel", "Facebook Page", "Instagram professional account", "TikTok account"):
-        assert title in page
-    assert "STOP and hand over to me" in page and "{handle}" in page  # template filled in the browser

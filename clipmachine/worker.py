@@ -135,6 +135,20 @@ def recover_stuck() -> None:
         s.commit()
 
 
+_last_autopilot = [0.0]
+
+
+def run_autopilot(every: float = 120.0) -> None:
+    import time as _t
+
+    if _t.time() - _last_autopilot[0] < every:
+        return
+    _last_autopilot[0] = _t.time()
+    from . import autopilot
+
+    autopilot.tick()
+
+
 def schedule_discovery() -> None:
     with session() as s:
         niche_ids = [n.id for n in s.exec(select(Niche)).all()]
@@ -145,14 +159,15 @@ def schedule_discovery() -> None:
         enqueue("discover", nid)
 
 
-def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane: bool = False) -> None:
+def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane: bool = False, lead: bool = True) -> None:
     stop = stop or threading.Event()
-    if not fast_lane:
+    if not fast_lane and lead:
         recover_stuck()
     while not stop.is_set():
         try:
-            if not fast_lane:
+            if not fast_lane and lead:
                 schedule_discovery()
+                run_autopilot()
             if not run_one(LIVE_PRIORITY if fast_lane else None):
                 stop.wait(1.0 if fast_lane else idle_sleep)
         except Exception:  # never let the loop die
@@ -161,8 +176,11 @@ def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane
 
 
 def start_background() -> threading.Event:
+    """CM_WORKERS general lanes (default 2: analyze/render in parallel) + 1 fast lane for live clips."""
     stop = threading.Event()
-    threading.Thread(target=loop, args=(stop,), name="clipmachine-worker", daemon=True).start()
+    lanes = max(1, int(os.environ.get("CM_WORKERS", "2")))
+    for i in range(lanes):
+        threading.Thread(target=loop, args=(stop,), kwargs={"lead": i == 0}, name=f"clipmachine-worker{i}", daemon=True).start()
     threading.Thread(target=loop, args=(stop,), kwargs={"fast_lane": True}, name="clipmachine-fastlane", daemon=True).start()
     return stop
 

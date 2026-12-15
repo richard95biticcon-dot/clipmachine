@@ -124,13 +124,17 @@ server-side refusal fallback), optional faster-whisper.
 - Carousel builder: fit check, AI slide plan, screenshot/quote + clip slides at 4:5, editor with preview, ZIP export
 - Account setup page with Claude in Chrome prompts; YouTube 429 handling (caption ranking, local transcription, Deno)
 
-### Next: publishing without downloads
-1. **Instagram + Facebook one-click** through Meta's official API for your own accounts (Reels, and carousels as
-   carousel containers). Needs a Meta developer app in development mode with your accounts added as testers; videos go up
-   with Meta's resumable upload, so no public web server is needed.
-2. **TikTok**: an already-audited posting service (Upload-Post / Ayrshare / Postiz) for real one-click, or TikTok's
-   "send to inbox" flow where you finish the post in the app.
-3. TikTok photo-mode export of carousels (images only, 9:16), music suggestions for carousels.
+### Built: direct publishing + mass clipping
+- Connections page: YouTube (Google OAuth), Instagram + Facebook (one Facebook login → Pages + linked IG accounts), manual pages
+- Instagram Reels (incl. trial reels), Instagram carousels (videos via resumable upload, images hosted as unpublished
+  Page photos with a video fallback), Facebook Reels: Graph API v27.0, files uploaded straight from this computer
+- Publish dialog (pages across niches, time presets, next free slot), bulk auto-schedule, posting-slot scheduler
+- Autopilot per niche (analyze → approve ≥ score → render → schedule), Analyze-all / Approve-all, parallel workers
+
+### Next
+1. TikTok direct posting: an already-audited posting service (Upload-Post / Ayrshare / Postiz) or TikTok's inbox flow.
+2. Pull views per post (Instagram insights, YouTube Analytics) → feed the best clips back into the niche playbook.
+3. TikTok photo-mode export of carousels; music suggestions.
 
 ### Phase 3
 Hook A/B variants per account, best-time scheduling from analytics, a multi-language caption pass, and an AI B-roll/zoom-punch editing layer.

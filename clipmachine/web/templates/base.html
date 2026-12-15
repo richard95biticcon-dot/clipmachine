@@ -15,11 +15,16 @@
     <a href="/carousels">Carousels</a>
     <a href="/queue">Publish queue</a>
     <a href="/posts">Posts</a>
+    <a href="/connections">Connections</a>
     <a href="/jobs">Jobs</a>
   </nav>
   <span id="jobstatus" class="muted small"></span>
 </header>
-<main>{% block body %}{% endblock %}</main>
+<main>
+  {% if request.query_params.get('err') %}<div class="card banner err-b">{{ request.query_params.get('err') }}</div>{% endif %}
+  {% if request.query_params.get('ok') %}<div class="card banner ok-b">✅ {{ request.query_params.get('ok') }}</div>{% endif %}
+  {% block body %}{% endblock %}
+</main>
 <script>
   async function poll() {
     try {
@@ -30,6 +35,31 @@
     } catch (e) {}
   }
   poll(); setInterval(poll, 4000);
+</script>
+<script>
+  function isoLocal(d) {
+    const pad = n => String(Math.floor(Math.abs(n))).padStart(2, '0');
+    const off = -d.getTimezoneOffset();
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00` +
+      `${off >= 0 ? '+' : '-'}${pad(off / 60)}:${pad(off % 60)}`;
+  }
+  function prepareWhen(form) {
+    if (!form.querySelectorAll('input[name=account_id]:checked').length) { alert('Pick at least one account.'); return false; }
+    const picked = form.querySelector('input[name=w]:checked');
+    const w = picked ? picked.value : 'auto', now = new Date();
+    let v = '';
+    if (w === '1h') v = isoLocal(new Date(now.getTime() + 3600e3));
+    else if (w === 'tonight') { const d = new Date(now); d.setHours(19, 0, 0, 0); if (d <= now) d.setDate(d.getDate() + 1); v = isoLocal(d); }
+    else if (w === 'tomorrow') { const d = new Date(now); d.setDate(d.getDate() + 1); d.setHours(12, 0, 0, 0); v = isoLocal(d); }
+    else if (w === 'auto') v = 'auto';
+    else if (w === 'custom') {
+      const c = form.querySelector('input[name=custom]').value;
+      if (!c) { alert('Pick a date and time.'); return false; }
+      v = isoLocal(new Date(c));
+    }
+    form.querySelector('input[name=when]').value = v;
+    return true;
+  }
 </script>
 {% block scripts %}{% endblock %}
 </body>

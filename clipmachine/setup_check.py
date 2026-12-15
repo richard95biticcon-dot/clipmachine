@@ -90,6 +90,27 @@ def check_google_oauth() -> Check:
                              f"Connect. The redirect URI in Google must be exactly {redirect}")
 
 
+def check_meta() -> Check:
+    name = "Meta app (Instagram + Facebook posting)"
+    if not (settings.meta_app_id and settings.meta_app_secret):
+        return Check(name, "warn", "Not set (optional): one-click Instagram/Facebook needs META_APP_ID and META_APP_SECRET in .env "
+                                   "(steps on the Connections page).")
+    try:
+        r = requests.get(f"https://graph.facebook.com/{settings.meta_api_version}/oauth/access_token", timeout=20, params={
+            "client_id": settings.meta_app_id, "client_secret": settings.meta_app_secret, "grant_type": "client_credentials"})
+    except requests.RequestException as e:
+        return Check(name, "fail", f"Could not reach Facebook: {e}")
+    if not r.ok:
+        return Check(name, "fail", "Meta rejected the App ID / App secret: copy them again from App settings → Basic.")
+    from sqlmodel import select
+
+    from .db import Account, session
+
+    with session() as s:
+        n = len([a for a in s.exec(select(Account)).all() if a.publisher.startswith("meta_") and a.access_token])
+    return Check(name, "ok", f"Works. {n} Instagram/Facebook page(s) connected" + ("." if n else ": open Connections → Connect with Facebook."))
+
+
 def check_tools() -> list[Check]:
     out = []
     ff = shutil.which("ffmpeg")
@@ -126,4 +147,4 @@ def check_tools() -> list[Check]:
 
 
 def run_all() -> list[Check]:
-    return [check_claude(), check_youtube_key(), check_twitch(), check_google_oauth(), *check_tools()]
+    return [check_claude(), check_youtube_key(), check_twitch(), check_google_oauth(), check_meta(), *check_tools()]

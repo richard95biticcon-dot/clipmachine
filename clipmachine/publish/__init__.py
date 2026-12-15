@@ -33,12 +33,32 @@ def get_publisher(name: str) -> Publisher:
         from .youtube import YouTubePublisher
 
         return YouTubePublisher()
+    if name == "meta_instagram":
+        from .meta import MetaInstagramPublisher
+
+        return MetaInstagramPublisher()
+    if name == "meta_facebook":
+        from .meta import MetaFacebookPublisher
+
+        return MetaFacebookPublisher()
     from .manual import ManualPublisher
 
     return ManualPublisher()
 
 
 PUBLISHERS = {
-    "manual": "Export package (post by hand, any platform)",
-    "youtube_api": "YouTube Data API (one-click upload)",
+    "manual": "Download & post (any platform)",
+    "youtube_api": "YouTube: posts directly",
+    "meta_instagram": "Instagram: posts directly",
+    "meta_facebook": "Facebook Page: posts directly",
 }
+DIRECT = {"youtube_api", "meta_instagram", "meta_facebook"}
+
+
+def ready(account) -> bool:
+    """Can this account publish right now? Direct publishers need a completed connection."""
+    if account.publisher == "youtube_api":
+        return bool(account.token_file)
+    if account.publisher in ("meta_instagram", "meta_facebook"):
+        return bool(account.access_token and account.external_id)
+    return True

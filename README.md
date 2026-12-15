@@ -74,12 +74,34 @@ Without the optional keys, discovery falls back to YouTube RSS. Pasting URLs, an
 4. **⬇ Export for Instagram** gives a ZIP: `01_cover.jpg`, `02_quote.jpg`, `03_clip.mp4`, … and `caption.txt`. In Instagram:
    + → Post → multi-select → pick the files in number order → add music (optional) → paste the caption.
 
-## Setting up your pages
+## Connecting your pages (Connections)
 
-Dashboard → **🧭 Set up your pages**: type your brand name, handle and bio once, and copy a ready prompt for
-**Claude in Chrome** for each platform (YouTube channel, Facebook Page, Instagram professional account, TikTok).
-It does the clicking and typing; you do passwords, codes, phone checks and profile pictures. One page per platform per
-brand, created a few days apart.
+- **YouTube**: Connect a YouTube channel → Google sign-in → Shorts upload directly
+  (needs `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`; uploads stay private until Google's API audit passes).
+- **Instagram + Facebook**: Connect with Facebook → one login finds every Page you manage and the Instagram
+  professional account linked to each → tick the ones to add. Reels, carousels and Facebook Reels then post directly.
+  One-time setup: create an app at developers.facebook.com/apps (Instagram API with Facebook Login), add the redirect URI
+  `{CM_BASE_URL}/oauth/meta/callback`, put `META_APP_ID` / `META_APP_SECRET` in `.env`. Development mode is enough for
+  your own Pages.
+- **TikTok / anything else**: added as "download & post": the app prepares the video and caption, you post it.
+
+Every page has a niche, a posts-per-day limit and an on/off switch.
+
+## Publishing
+
+- **🚀 Publish…** on a clip (Publish queue) or a carousel opens a dialog: tick the pages (any niche; pages that
+  aren't connected are greyed out) and pick **Now / In 1 hour / Tonight 7 PM / Tomorrow 12 PM / each page's next
+  free slot / a custom time**. Instagram clips can go out as a **trial reel** (shown to non-followers first).
+- **⚡ Auto-schedule all ready clips** spreads every unposted clip across the pages you pick, using each page's free
+  slots between 9 AM and 11 PM (`CM_POST_WINDOW`) within its daily limit.
+- Meta limits: Instagram 100 API posts per 24 h (a carousel counts once), Facebook Reels 30 per 24 h and 3–90 s each.
+
+## Autopilot (mass clipping)
+
+Per niche: analyze new videos from creators marked campaign / permission / own (up to N a day, never past the daily
+AI cap), auto-approve clips scoring at or above your threshold (max per video), render them, and optionally schedule
+them to the niche's direct-posting pages through the day. Also: **Analyze all new** (with total price) on the niche
+page and **Approve all ≥ score** on a video page. Two analyses/renders run in parallel (`CM_WORKERS=2`).
 
 ## Live clipping
 

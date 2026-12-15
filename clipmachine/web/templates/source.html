@@ -18,6 +18,8 @@
   <div class="row">
     <form method="post" action="/sources/{{ src.id }}/analyze"><button class="ghost" title="AI picks the best clips (estimate)">{{ 'Re-analyze' if clips else 'Analyze' }} <span class="price">~{{ src.duration|estimate }}</span></button></form>
     <form method="post" action="/sources/{{ src.id }}/carousel"><button class="ghost" title="AI plans an Instagram carousel: screenshot + quote slides and captioned clips{% if carousel_hint(src.title, src.meta.get('chapters'), src.duration) %} ({{ carousel_hint(src.title, src.meta.get('chapters'), src.duration) }}){% endif %}">📚 Make carousel <span class="price">~{{ src.duration|carousel_cost }}</span></button></form>
+    <form method="post" action="/sources/{{ src.id }}/approve-above" class="row" title="Approve and render every suggestion at or above this score">
+      <input name="min_score" type="number" min="0" max="100" value="70" style="width:4.5em"><button class="ghost">✓ Approve all ≥</button></form>
     <form method="post" action="/sources/{{ src.id }}/approve-top" class="row"><input type="hidden" name="n" value="3"><button title="Approve and render the 3 highest-scoring suggestions">✓ Approve top 3</button></form>
   </div>
 </section>

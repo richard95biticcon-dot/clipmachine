@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_publish.html" as pub %}
 {% block title %}Carousel · Clip Machine{% endblock %}
 {% block body %}
 <p class="small"><a href="/carousels">← Carousels</a>{% if src %} · from <a href="/sources/{{ src.id }}">{{ src.title[:70] }}</a>{% endif %}</p>
@@ -20,9 +21,17 @@
   <div class="row">
     <form method="post" action="/carousels/{{ car.id }}"><button class="ghost" name="action" value="rerender" title="Re-draw every slide (free)">↻ Re-render <span class="price free">free</span></button></form>
     <form method="post" action="/carousels/{{ car.id }}" onsubmit="return confirm('Ask the AI for a new plan? This replaces the slides.')"><button class="ghost" name="action" value="replan">✨ New plan <span class="price">~{{ src.duration|carousel_cost if src else '' }}</span></button></form>
-    <form method="post" action="/carousels/{{ car.id }}"><button name="action" value="export">⬇ Export for Instagram</button></form>
+    <form method="post" action="/carousels/{{ car.id }}"><button class="ghost" name="action" value="export">⬇ Download ZIP</button></form>
+    <button onclick="document.getElementById('dlg-car').showModal()" {% if car.status not in ('ready', 'partial') %}disabled title="Wait until every slide is rendered"{% endif %}>🚀 Publish…</button>
   </div>
 </section>
+{{ pub.dialog('dlg-car', '/carousels/' ~ car.id ~ '/publish', accounts, niches, kind='carousel', default_niche=car.niche_id) }}
+{% for p in posts %}{% set a = amap.get(p.account_id) %}
+<div class="small">→ {{ a.handle if a else '?' }}: <span class="st {{ p.status }}">{{ p.status }}</span>
+  {% if p.status == 'queued' and p.scheduled_at %}<span class="muted">{{ p.scheduled_at|local }}</span>{% endif %}
+  {% if p.external_url %}<a href="{{ p.external_url }}" target="_blank">view post</a>{% endif %}
+  {% if p.error %}<span class="err">{{ p.error }}</span>{% endif %}</div>
+{% endfor %}
 
 {% if zip_url %}
 <div class="card hint small">

@@ -72,8 +72,8 @@ def auth_url(account_id: int) -> str:
     return url
 
 
-def finish_auth(state: str, full_callback_url: str) -> tuple[int, Path, str]:
-    """Exchange the code, save the token, return (account_id, token_path, channel_title)."""
+def finish_auth(state: str, full_callback_url: str) -> tuple[int, Path, str, str, str]:
+    """Exchange the code, save the token, return (account_id, token_path, channel_title, channel_id, avatar)."""
     import os
 
     from googleapiclient.discovery import build
@@ -93,7 +93,9 @@ def finish_auth(state: str, full_callback_url: str) -> tuple[int, Path, str]:
     yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
     items = yt.channels().list(part="snippet", mine=True).execute().get("items", [])
     title = items[0]["snippet"]["title"] if items else ""
-    return account_id, token_path, title
+    channel_id = items[0]["id"] if items else ""
+    avatar = items[0]["snippet"].get("thumbnails", {}).get("default", {}).get("url", "") if items else ""
+    return account_id, token_path, title, channel_id, avatar
 
 
 def _credentials(token_file: str):
