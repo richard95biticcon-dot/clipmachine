@@ -158,3 +158,36 @@ def test_suggestions_search_and_actions(monkeypatch):
         job = s.exec(select(Job).where(Job.kind == "analyze_source", Job.ref_id == src.id)).one()
         hidden = s.get(Suggestion, chan.id)
     assert cr.rights == "unverified" and src.duration == 5400 and job.status == "pending" and hidden.status == "added"
+
+
+def test_suggestions_skip_other_languages(monkeypatch):
+    from clipmachine.discovery import suggest
+
+    monkeypatch.setattr(suggest, "settings", dataclasses.replace(suggest.settings, youtube_api_key="k", language="en"))
+    data = {
+        "search_channel": {"items": []},
+        "search_video": {"items": [{"id": {"videoId": "hindi000001"}, "snippet": {"channelId": "UChi"}},
+                                   {"id": {"videoId": "english0001"}, "snippet": {"channelId": "UCen"}}]},
+        "videos": {"items": [
+            {"id": "hindi000001", "snippet": {"title": "Ghar tour", "channelId": "UChi", "defaultAudioLanguage": "hi"},
+             "statistics": {"viewCount": "9000000"}, "contentDetails": {"duration": "PT23M"}},
+            {"id": "english0001", "snippet": {"title": "How I made $1M", "channelId": "UCen", "defaultAudioLanguage": "en-US"},
+             "statistics": {"viewCount": "100000"}, "contentDetails": {"duration": "PT50M"}}]},
+        "channels": {"items": [{"id": "UCen", "snippet": {"title": "Biz Pod"}, "statistics": {"subscriberCount": "5000"}}]},
+    }
+
+    def fake_get(path, params):
+        if path == "search":
+            return data["search_channel"] if params["type"] == "channel" else data["search_video"]
+        if path == "channels":
+            assert params["id"] == "UCen"  # the Hindi video's channel isn't looked up at all
+        return data[path]
+
+    monkeypatch.setattr(suggest, "_yt_get", fake_get)
+    with session() as s:
+        n = Niche(name="Lang test")
+        s.add(n); s.commit(); s.refresh(n)
+    suggest.youtube_search(n.id, "entrepreneur interview")
+    with session() as s:
+        refs = {x.ref for x in s.exec(select(Suggestion).where(Suggestion.niche_id == n.id)).all()}
+    assert refs == {"https://www.youtube.com/watch?v=english0001", "UCen"}

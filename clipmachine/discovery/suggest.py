@@ -61,6 +61,12 @@ def _yt_get(path: str, params: dict) -> dict:
     return r.json()
 
 
+def wrong_language(snippet: dict) -> bool:
+    """True when YouTube says the video/channel is in another language than CM_LANGUAGE (unknown = keep)."""
+    lang = (snippet.get("defaultAudioLanguage") or snippet.get("defaultLanguage") or "").lower()
+    return bool(lang and settings.language and not lang.startswith(settings.language.lower()))
+
+
 def youtube_search(niche_id: int, term: str) -> int:
     found = 0
     chans = _yt_get("search", {"part": "snippet", "type": "channel", "q": term, "maxResults": 10,
@@ -70,14 +76,14 @@ def youtube_search(niche_id: int, term: str) -> int:
                               "videoDuration": "long", "publishedAfter": since, "regionCode": settings.region,
                               "relevanceLanguage": settings.language})
     video_ids = [it["id"]["videoId"] for it in vids.get("items", []) if it.get("id", {}).get("videoId")]
-    channel_ids = list(dict.fromkeys(
-        [it["id"]["channelId"] for it in chans.get("items", []) if it.get("id", {}).get("channelId")]
-        + [it["snippet"]["channelId"] for it in vids.get("items", [])]
-    ))
+    kept_video_channels: list[str] = []
     if video_ids:
         details = _yt_get("videos", {"part": "snippet,statistics,contentDetails", "id": ",".join(video_ids)})
         for v in details.get("items", []):
             sn, st = v["snippet"], v.get("statistics", {})
+            if wrong_language(sn):
+                continue
+            kept_video_channels.append(sn.get("channelId", ""))
             live = sn.get("liveBroadcastContent") == "live"
             _upsert(niche_id, "youtube", "live" if live else "video", f"https://www.youtube.com/watch?v={v['id']}",
                     title=sn.get("title", ""), channel=sn.get("channelTitle", ""), channel_ref=sn.get("channelId", ""),
@@ -85,11 +91,17 @@ def youtube_search(niche_id: int, term: str) -> int:
                     views=int(st.get("viewCount", 0) or 0),
                     duration=iso_duration(v.get("contentDetails", {}).get("duration", "")), query=term)
             found += 1
+    channel_ids = list(dict.fromkeys(
+        [it["id"]["channelId"] for it in chans.get("items", []) if it.get("id", {}).get("channelId")]
+        + [c for c in kept_video_channels if c]
+    ))
     if channel_ids:
         details = _yt_get("channels", {"part": "snippet,statistics", "id": ",".join(channel_ids[:50])})
-        top_video_channels = {it["snippet"]["channelId"] for it in vids.get("items", [])}
+        top_video_channels = set(kept_video_channels)
         for c in details.get("items", []):
             sn, st = c["snippet"], c.get("statistics", {})
+            if wrong_language(sn):
+                continue
             subs = int(st.get("subscriberCount", 0) or 0)
             note = "has a top video this month" if c["id"] in top_video_channels else ""
             _upsert(niche_id, "youtube", "channel", c["id"], title=sn.get("title", ""), channel=sn.get("title", ""),
