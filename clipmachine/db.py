@@ -203,6 +203,42 @@ class Suggestion(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class Carousel(SQLModel, table=True):
+    """An Instagram-style carousel built from one source: cover, quote screenshots, captioned clips, CTA."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    niche_id: int = Field(foreign_key="niche.id", index=True)
+    source_id: int = Field(foreign_key="source.id", index=True)
+    title: str = ""  # the angle, e.g. "5 money rules from Alex"
+    caption_text: str = ""
+    hashtags: str = ""
+    handle: str = ""  # shown on every slide, e.g. @yourpage
+    accent: str = "#FFD400"
+    score: float = 0.0  # how well the video suits a carousel (0-100)
+    reason: str = ""
+    # planning -> rendering -> ready | partial | failed ; exported when the ZIP was made
+    status: str = "planning"
+    error: str = ""
+    export_path: str = ""
+    post_url: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    exported_at: Optional[datetime] = None
+
+
+class CarouselSlide(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    carousel_id: int = Field(foreign_key="carousel.id", index=True)
+    position: int = 0
+    kind: str = "quote"  # cover | quote (screenshot + quote) | clip (captioned video) | cta
+    start: float = 0.0  # frame time for images, clip start for clips
+    end: float = 0.0
+    headline: str = ""
+    body: str = ""
+    status: str = "pending"  # pending | rendered | failed
+    render_path: str = ""
+    error: str = ""
+
+
 class ApiUsage(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     at: datetime = Field(default_factory=utcnow, index=True)

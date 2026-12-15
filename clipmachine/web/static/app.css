@@ -61,3 +61,10 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .spend { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); margin-bottom: 10px; } .big { font-size: 22px; font-weight: 800; }
 .prices td { padding: 4px 8px; }
 .sugg .row { flex-wrap: wrap; gap: 6px; } .sugg button, .sugg .btn { white-space: nowrap; }
+.cstrip { display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 2px 14px; margin-bottom: 14px; }
+.cslide-wrap { flex: 0 0 300px; scroll-snap-align: start; display: flex; flex-direction: column; gap: 6px; }
+.cslide { width: 300px; aspect-ratio: 4/5; border-radius: 10px; overflow: hidden; background: #000; border: 1px solid var(--line); }
+.cslide img, .cslide video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cslide-ph { height: 100%; display: grid; place-items: center; text-align: center; padding: 10px; }
+.cthumb { width: 72px; aspect-ratio: 4/5; object-fit: cover; border-radius: 6px; background: var(--panel2); flex: none; }
+.stack .row label { flex: 1; min-width: 0; } .stack .row input { width: 100%; }

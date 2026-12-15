@@ -118,6 +118,20 @@ server-side refusal fallback), optional faster-whisper.
 6. Face-tracking auto-crop and automatic facecam detection.
 7. Deployment: Docker image, Postgres, a GPU worker for Whisper, user logins for a small team.
 
+### Built since the MVP
+- Live clipping (recording, chat/loudness detection, Clip-that buttons, priority lane, alerts)
+- Niche channel finder (YouTube + Twitch), dollar prices on every action, spend tracker and daily cap
+- Carousel builder: fit check, AI slide plan, screenshot/quote + clip slides at 4:5, editor with preview, ZIP export
+- Account setup page with Claude in Chrome prompts; YouTube 429 handling (caption ranking, local transcription, Deno)
+
+### Next: publishing without downloads
+1. **Instagram + Facebook one-click** through Meta's official API for your own accounts (Reels, and carousels as
+   carousel containers). Needs a Meta developer app in development mode with your accounts added as testers; videos go up
+   with Meta's resumable upload, so no public web server is needed.
+2. **TikTok**: an already-audited posting service (Upload-Post / Ayrshare / Postiz) for real one-click, or TikTok's
+   "send to inbox" flow where you finish the post in the app.
+3. TikTok photo-mode export of carousels (images only, 9:16), music suggestions for carousels.
+
 ### Phase 3
 Hook A/B variants per account, best-time scheduling from analytics, a multi-language caption pass, and an AI B-roll/zoom-punch editing layer.
 

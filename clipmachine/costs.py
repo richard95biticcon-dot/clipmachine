@@ -50,6 +50,12 @@ def estimate_analyze(duration_seconds: float) -> float:
     return cost_of(int(tokens_in), windows * OUTPUT_TOKENS_PER_WINDOW)
 
 
+def estimate_carousel(duration_seconds: float) -> float:
+    """One planning call over the whole transcript; rendering the slides is free (your computer)."""
+    d = duration_seconds if duration_seconds and duration_seconds > 0 else 3600
+    return cost_of(int(d * TOKENS_PER_VIDEO_SECOND + 2_000), 4_000)
+
+
 def estimate_live_moment() -> float:
     return cost_of(int(90 * TOKENS_PER_VIDEO_SECOND + PROMPT_OVERHEAD_TOKENS), OUTPUT_TOKENS_LIVE)
 
@@ -138,5 +144,5 @@ def summary() -> dict[str, Any]:
     }
 
 
-__all__ = ["BudgetExceeded", "check_budget", "cost_of", "estimate_analyze", "estimate_live_moment", "record",
+__all__ = ["BudgetExceeded", "check_budget", "cost_of", "estimate_analyze", "estimate_carousel", "estimate_live_moment", "record",
            "spent_on_source", "spent_today", "summary", "usd"]

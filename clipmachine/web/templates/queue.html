@@ -22,8 +22,11 @@
       {% if c.status == 'rendered' %}
       <form method="post" action="/clips/{{ c.id }}/publish" class="stack small">
         {% for a in accounts %}{% if src and a.niche_id == src.niche_id %}
-          <label class="inline"><input type="checkbox" name="account_id" value="{{ a.id }}" {% if not a.creator_id or (src and a.creator_id == src.creator_id) %}checked{% endif %}>
-            {{ a.platform }} · {{ a.handle }} <span class="muted">({{ a.publisher }})</span></label>
+          {% set not_ready = a.publisher == 'youtube_api' and not a.token_file %}
+          <label class="inline" {% if not_ready %}title="Connect this YouTube account first (niche page → Our accounts → Connect YouTube)"{% endif %}>
+            <input type="checkbox" name="account_id" value="{{ a.id }}" {% if not_ready %}disabled{% elif not a.creator_id or (src and a.creator_id == src.creator_id) %}checked{% endif %}>
+            {{ a.platform }} · {{ a.handle }}
+            <span class="muted">{% if not_ready %}(<a href="/niches/{{ a.niche_id }}">connect first</a>){% elif a.publisher == 'youtube_api' %}(uploads directly){% else %}(download &amp; post){% endif %}</span></label>
         {% endif %}{% endfor %}
         <label>Schedule (blank = now) <input type="datetime-local" name="when"></label>
         <button>🚀 Publish</button>

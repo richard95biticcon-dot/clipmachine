@@ -17,7 +17,7 @@ from datetime import timedelta
 from sqlalchemy import update
 from sqlmodel import select
 
-from .db import Clip, Job, Niche, Post, Source, enqueue, session, utcnow
+from .db import Carousel, Clip, Job, Niche, Post, Source, enqueue, session, utcnow
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
@@ -38,6 +38,14 @@ def _run(job: Job) -> str:
         return str(pipeline.render_clip(job.ref_id))
     if job.kind == "publish_post":
         return pipeline.publish_post(job.ref_id)
+    if job.kind == "plan_carousel":
+        from .carousel import plan_and_render
+
+        return plan_and_render(job.ref_id)
+    if job.kind == "render_carousel":
+        from .carousel import render_carousel
+
+        return f"{render_carousel(job.ref_id)} slides rendered"
     raise ValueError(f"unknown job kind {job.kind}")
 
 
@@ -59,7 +67,8 @@ def friendly_error(err: str) -> str:
 
 
 def _mark_failed(job: Job, err: str) -> None:
-    model = {"analyze_source": Source, "render_clip": Clip, "publish_post": Post}.get(job.kind)
+    model = {"analyze_source": Source, "render_clip": Clip, "publish_post": Post,
+             "plan_carousel": Carousel, "render_carousel": Carousel}.get(job.kind)
     if not model:
         return
     with session() as s:

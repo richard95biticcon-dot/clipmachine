@@ -116,7 +116,7 @@ class YouTubePublisher:
         from googleapiclient.http import MediaFileUpload
 
         if not account.token_file or not Path(account.token_file).exists():
-            raise RuntimeError("YouTube account not connected: use 'Connect' on the account first")
+            raise PermissionError("This YouTube account isn't connected yet: open the niche → Our accounts → Connect YouTube, then retry.")
         yt = build("youtube", "v3", credentials=_credentials(account.token_file), cache_discovery=False)
         title = title.strip()[:95] or "Clip"
         if "#shorts" not in (title + description).lower():

@@ -65,6 +65,7 @@
       <div class="sugg">
         {% if x.thumbnail %}<img src="{{ x.thumbnail }}" alt="" loading="lazy">{% endif %}
         <div class="small trunc" title="{{ x.title }}"><b>{{ x.title }}</b></div>
+        {% set hint = carousel_hint(x.title, [], x.duration) %}{% if hint %}<div><span class="pill ok small" title="{{ hint }}">📚 carousel-friendly</span></div>{% endif %}
         <div class="muted small">{{ x.channel }} · {{ x.views|compact }} views{% if x.duration %} · {{ x.duration|ts }}{% endif %}</div>
         <div class="row">
           <form method="post" action="/suggestions/{{ x.id }}/analyze"><button class="sm" title="AI picks the best clips from this video">Analyze <span class="price">~{{ x.duration|estimate }}</span></button></form>
@@ -104,6 +105,7 @@
         · via {{ s.discovered_via }}
         {% if c %}· <span class="pill {{ 'ok' if c.can_publish else 'warn' }}">{{ c.rights }}{% if c.cpm_usd %} ${{ '%.2f'|format(c.cpm_usd) }}/1k{% endif %}</span>{% endif %}
         {% if counts.get(s.id) %}· <b>{{ counts[s.id] }} to review</b>{% endif %}
+        {% set hint = carousel_hint(s.title, s.meta.get('chapters'), s.duration) %}{% if hint %}· <span class="pill ok" title="{{ hint }}">📚 carousel-friendly</span>{% endif %}
       </div>
       {% if s.error %}<div class="err small trunc">{{ s.error }}</div>{% endif %}
     </div>
@@ -175,7 +177,8 @@
           <button class="sm ghost" name="action" value="delete" onclick="return confirm('Remove account?')">Remove</button></div>
       </form>
     </details>
-    {% else %}<p class="muted small">Create your pages on each platform by hand, then add them here.</p>{% endfor %}
+    {% else %}<p class="muted small">Create your pages on each platform, then add them here.</p>{% endfor %}
+    <p class="small"><a href="/setup/accounts?niche_id={{ niche.id }}">🧭 Need pages? Step-by-step + Claude in Chrome prompts</a></p>
     <details>
       <summary class="small"><b>+ Add account</b></summary>
       <form method="post" action="/niches/{{ niche.id }}/accounts" class="stack small">

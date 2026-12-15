@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Carousels · Clip Machine{% endblock %}
+{% block body %}
+<h1>📚 Carousels</h1>
+<p class="muted small">Screenshot + quote slides mixed with captioned clips, 4:5 for Instagram. Start one from any video page with <b>📚 Make carousel</b>.
+  Videos marked <span class="pill ok">📚 carousel-friendly</span> in your feed and suggestions have a list or story the AI can turn into slides.</p>
+<div class="grid">
+  {% for c in cars %}{% set cover = covers.get(c.id) %}{% set s = srcs.get(c.source_id) %}
+  <a class="card niche" href="/carousels/{{ c.id }}">
+    <div class="row">
+      {% if cover and cover.status == 'rendered' and cover.render_path.endswith('.jpg') %}<img class="cthumb" src="{{ media_url(cover.render_path) }}" alt="">{% else %}<div class="cthumb"></div>{% endif %}
+      <div>
+        <b>{{ c.title or 'Carousel' }}</b>
+        <div class="muted small">{{ (s.title if s else '')[:60] }}</div>
+        <div class="small"><span class="st {{ c.status }}">{{ c.status }}</span>{% if c.score %} · fit {{ c.score|round|int }}{% endif %}{% if c.exported_at %} · exported{% endif %}{% if c.post_url %} · posted{% endif %}</div>
+      </div>
+    </div>
+  </a>
+  {% else %}
+  <div class="card muted">No carousels yet.</div>
+  {% endfor %}
+</div>
+{% endblock %}

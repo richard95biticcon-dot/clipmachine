@@ -6,7 +6,6 @@ Long streams are split into overlapping windows that are scored in parallel.
 """
 from __future__ import annotations
 
-import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -121,37 +120,13 @@ class PickRequest:
     usage: dict = field(default_factory=dict)  # filled by pick_clips: total billed tokens
 
 
-# Models that accept the server-side refusal fallback parameter.
-_FALLBACK_MODELS = ("claude-opus-5", "claude-fable-5", "claude-sonnet-5-5", "claude-mythos-5")
-
-
 def _call_claude(client: anthropic.Anthropic, system: str, user: str) -> _Response:
-    kwargs: dict[str, Any] = dict(
-        model=settings.claude_model,
-        max_tokens=16000,
-        system=system,
-        thinking={"type": "adaptive"},
-        output_config={"effort": settings.claude_effort, "format": {"type": "json_schema", "schema": CLIP_SCHEMA}},
-        messages=[{"role": "user", "content": user}],
-    )
-    if settings.claude_model.startswith(_FALLBACK_MODELS):
-        kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
-    resp = client.beta.messages.create(**kwargs)
-    u = resp.usage
-    usage = {
-        "input_tokens": (u.input_tokens or 0) + (getattr(u, "cache_creation_input_tokens", 0) or 0)
-        + (getattr(u, "cache_read_input_tokens", 0) or 0),
-        "output_tokens": u.output_tokens or 0,
-    }
-    if resp.stop_reason == "refusal":
-        cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
-        raise RuntimeError(f"Model declined to analyze this transcript (category: {cat})")
-    if resp.stop_reason == "max_tokens":
-        raise RuntimeError("Clip picker ran out of output tokens; lower CM_CANDIDATES_PER_SOURCE")
-    text = next((b.text for b in resp.content if b.type == "text"), "")
+    from .llm import structured_call
+
+    data, usage = structured_call(system, user, CLIP_SCHEMA, client=client)
     try:
-        out = _Response.model_validate(json.loads(text))
-    except (json.JSONDecodeError, ValidationError) as e:
+        out = _Response.model_validate(data)
+    except ValidationError as e:
         raise RuntimeError(f"Clip picker returned invalid JSON: {e}") from e
     out._usage = usage
     return out

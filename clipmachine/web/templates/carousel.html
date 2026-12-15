@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Carousel · Clip Machine{% endblock %}
+{% block body %}
+<p class="small"><a href="/carousels">← Carousels</a>{% if src %} · from <a href="/sources/{{ src.id }}">{{ src.title[:70] }}</a>{% endif %}</p>
+<section class="row between">
+  <div>
+    <h1>📚 {{ car.title or 'Carousel' }}</h1>
+    <p class="muted small">
+      <span class="st {{ car.status }}">{{ car.status }}</span> · {{ slides|length }} slides · 4:5 (1080×1350)
+      {% if car.score %}· fit score <b>{{ car.score|round|int }}</b>/100{% endif %}
+      {% if spent %}· AI cost for this video so far <b>{{ spent|usd }}</b>{% endif %}
+      {% if creator %}· <span class="pill {{ 'ok' if creator.can_publish else 'warn' }}">{{ creator.rights }}</span>{% endif %}
+    </p>
+    {% if car.reason %}<p class="small"><span class="muted">Why:</span> {{ car.reason }}</p>{% endif %}
+    {% if car.status == 'planning' %}<p class="hint small">The AI is reading the transcript and planning the slides (one call, ~{{ src.duration|carousel_cost if src else '' }}). This page refreshes itself.</p>{% endif %}
+    {% if car.status == 'rendering' %}<p class="hint small">Rendering slides on your computer (free). This page refreshes itself.</p>{% endif %}
+    {% if car.error %}<p class="err small">{{ car.error }}</p>{% endif %}
+    {% if car.score and car.score < 40 and car.status not in ('planning',) %}<p class="err small">Low fit score: this video may not have a clear list or story for a carousel.</p>{% endif %}
+  </div>
+  <div class="row">
+    <form method="post" action="/carousels/{{ car.id }}"><button class="ghost" name="action" value="rerender" title="Re-draw every slide (free)">↻ Re-render <span class="price free">free</span></button></form>
+    <form method="post" action="/carousels/{{ car.id }}" onsubmit="return confirm('Ask the AI for a new plan? This replaces the slides.')"><button class="ghost" name="action" value="replan">✨ New plan <span class="price">~{{ src.duration|carousel_cost if src else '' }}</span></button></form>
+    <form method="post" action="/carousels/{{ car.id }}"><button name="action" value="export">⬇ Export for Instagram</button></form>
+  </div>
+</section>
+
+{% if zip_url %}
+<div class="card hint small">
+  ✅ Exported: <a href="{{ zip_url }}" download><b>download the ZIP</b></a> (numbered slides + caption.txt).
+  To post: Instagram → <b>+</b> → <b>Post</b> → tap the multi-select icon → pick the files <b>in number order</b> (01, 02, …) →
+  optionally add music (carousels with music tend to do better) → paste caption.txt → Share. Then paste the post link below.
+</div>
+{% endif %}
+
+<div class="cstrip">
+  {% for sl in slides %}
+  <div class="cslide-wrap" id="slide{{ sl.id }}">
+    <div class="cslide">
+      {% if sl.status == 'rendered' and sl.render_path %}
+        {% if sl.render_path.endswith('.mp4') %}
+          <video src="{{ media_url(sl.render_path) }}" controls muted loop playsinline preload="metadata"></video>
+        {% else %}
+          <img src="{{ media_url(sl.render_path) }}" alt="slide {{ sl.position }}">
+        {% endif %}
+      {% else %}
+        <div class="cslide-ph"><span class="st {{ sl.status }}">{{ sl.status }}</span>{% if sl.error %}<div class="err small">{{ sl.error[-200:] }}</div>{% endif %}</div>
+      {% endif %}
+    </div>
+    <div class="row between small">
+      <b>{{ sl.position }}. {{ {'cover': '🖼 Cover', 'quote': '💬 Screenshot + quote', 'clip': '🎬 Clip', 'cta': '📣 Call to action'}[sl.kind] }}</b>
+      <span class="muted">{{ sl.start|ts }}{% if sl.kind == 'clip' %}–{{ sl.end|ts }} ({{ (sl.end - sl.start)|round|int }}s){% endif %}</span>
+    </div>
+    <details class="small">
+      <summary class="muted">Edit</summary>
+      <form method="post" action="/slides/{{ sl.id }}" class="stack">
+        <div class="row">
+          <label>Type <select name="kind">{% for k in ('cover','quote','clip','cta') %}<option {% if k == sl.kind %}selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
+          <label>{{ 'Start' if sl.kind == 'clip' else 'Frame at' }} <input name="start" value="{{ sl.start|ts }}" size="7"></label>
+          <label>End <input name="end" value="{{ sl.end|ts }}" size="7"></label>
+        </div>
+        <label>Headline <input name="headline" value="{{ sl.headline }}"></label>
+        <label>{{ 'Quote (their exact words)' if sl.kind == 'quote' else 'Text' }} <textarea name="body" rows="3">{{ sl.body }}</textarea></label>
+        <button class="sm">Save & re-render <span class="price free">free</span></button>
+      </form>
+    </details>
+    <div class="row small">
+      <form method="post" action="/slides/{{ sl.id }}"><button class="sm ghost" name="action" value="up" title="Move left">◀</button></form>
+      <form method="post" action="/slides/{{ sl.id }}"><button class="sm ghost" name="action" value="down" title="Move right">▶</button></form>
+      <form method="post" action="/slides/{{ sl.id }}" onsubmit="return confirm('Delete this slide?')"><button class="sm ghost" name="action" value="delete">✕</button></form>
+    </div>
+  </div>
+  {% else %}
+  <div class="card muted">Slides appear here once the plan is ready.</div>
+  {% endfor %}
+</div>
+
+<div class="cols">
+  <section class="card">
+    <h3>Caption & style</h3>
+    <form method="post" action="/carousels/{{ car.id }}" class="stack small">
+      <label>Title / angle <input name="title" value="{{ car.title }}"></label>
+      <label>Caption <textarea name="caption_text" rows="5">{{ car.caption_text }}</textarea></label>
+      <label>Hashtags <input name="hashtags" value="{{ car.hashtags }}"></label>
+      <div class="row">
+        <label>Handle on slides <input name="handle" value="{{ car.handle }}" placeholder="@yourpage"></label>
+        <label>Accent color <input name="accent" type="color" value="{{ car.accent }}"></label>
+      </div>
+      <label>Live post link (after posting) <input name="post_url" value="{{ car.post_url }}" placeholder="https://www.instagram.com/p/..."></label>
+      <button class="sm" name="action" value="save">Save</button>
+    </form>
+  </section>
+  <aside class="card">
+    <h3>+ Add a slide</h3>
+    <form method="post" action="/carousels/{{ car.id }}/slides" class="stack small">
+      <label>Type <select name="kind"><option value="quote">💬 Screenshot + quote</option><option value="clip">🎬 Clip (3–60 s)</option><option value="cover">🖼 Cover-style</option></select></label>
+      <div class="row"><label>Start / frame <input name="start" placeholder="mm:ss" required></label><label>End (clips) <input name="end" placeholder="mm:ss"></label></div>
+      <label>Headline <input name="headline"></label>
+      <label>Quote / text <textarea name="body" rows="2"></textarea></label>
+      <button class="sm">Add <span class="price free">free</span></button>
+    </form>
+    <p class="muted small">Tip: use ▶ Preview on the video page to find the exact timestamp.</p>
+    <form method="post" action="/carousels/{{ car.id }}" onsubmit="return confirm('Delete this carousel?')"><button class="sm ghost" name="action" value="delete">Delete carousel</button></form>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}{% if car.status in ('planning', 'rendering') or slides|selectattr('status', 'equalto', 'pending')|list %}<script>setTimeout(() => { if (!document.activeElement.closest('form')) location.reload(); }, 5000);</script>{% endif %}{% endblock %}

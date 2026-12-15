@@ -9,6 +9,7 @@
       {% if creator %}· <span class="pill {{ 'ok' if creator.can_publish else 'warn' }}">{{ creator.rights }}</span>{% endif %}
       · <a href="{{ src.url }}" target="_blank" rel="noopener">open original</a></p>
     {% if spent %}<p class="small">AI cost for this video so far: <b>{{ spent|usd }}</b></p>{% endif %}
+    {% if carousels %}<p class="small">📚 Carousels from this video: {% for c in carousels %}<a href="/carousels/{{ c.id }}">{{ c.title[:40] or ('#' ~ c.id) }}</a> <span class="st {{ c.status }}">{{ c.status }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
     {% if src.error and src.status != 'transcribing' %}<p class="err small">{{ src.error }}</p>{% endif %}
     {% if src.status in ('queued','analyzing') %}<p class="hint small">Analyzing: fetching transcript and picking clips. This page refreshes itself.</p>{% endif %}
     {% if src.status == 'transcribing' %}<p class="hint small">🎙 {{ src.error }} This page refreshes itself.</p>{% endif %}
@@ -16,6 +17,7 @@
   </div>
   <div class="row">
     <form method="post" action="/sources/{{ src.id }}/analyze"><button class="ghost" title="AI picks the best clips (estimate)">{{ 'Re-analyze' if clips else 'Analyze' }} <span class="price">~{{ src.duration|estimate }}</span></button></form>
+    <form method="post" action="/sources/{{ src.id }}/carousel"><button class="ghost" title="AI plans an Instagram carousel: screenshot + quote slides and captioned clips{% if carousel_hint(src.title, src.meta.get('chapters'), src.duration) %} ({{ carousel_hint(src.title, src.meta.get('chapters'), src.duration) }}){% endif %}">📚 Make carousel <span class="price">~{{ src.duration|carousel_cost }}</span></button></form>
     <form method="post" action="/sources/{{ src.id }}/approve-top" class="row"><input type="hidden" name="n" value="3"><button title="Approve and render the 3 highest-scoring suggestions">✓ Approve top 3</button></form>
   </div>
 </section>

@@ -75,7 +75,10 @@
     <li class="{{ 'ok' if google_ready else 'warn' }}">Google OAuth client for YouTube uploads {{ '✓' if google_ready else '- set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET in .env (or drop client_secret*.json in the app folder)' }}</li>
     <li>Clip-picker model: <code>{{ settings.claude_model }}</code> (effort {{ settings.claude_effort }})</li>
   </ul>
-  <form method="get" action="/setup/check" style="margin-top:10px"><button>🔎 Test my keys</button></form>
+  <div class="row" style="margin-top:10px">
+    <form method="get" action="/setup/check"><button>🔎 Test my keys</button></form>
+    <a class="btn ghost" href="/setup/accounts">🧭 Set up your pages (Claude in Chrome prompts)</a>
+  </div>
 </section>
 
 <section class="card">

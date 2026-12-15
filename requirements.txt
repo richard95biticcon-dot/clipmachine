@@ -9,6 +9,7 @@ google-api-python-client>=2.150
 google-auth-oauthlib>=1.2
 requests>=2.32
 numpy>=2.0
+pillow>=11              # carousel slide images
 pydantic>=2.8
 # Optional: local transcription when a video has no platform captions (Twitch/Kick VODs).
 # Needs a GPU to keep up with multi-hour VODs; on CPU use model "small" or "base".

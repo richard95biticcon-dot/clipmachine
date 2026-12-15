@@ -19,8 +19,8 @@ from .transcript import Word
 
 log = logging.getLogger(__name__)
 
-W, H = 1080, 1920
-STACK_TOP_H = 768  # facecam band height in the stack layout
+W, H = 1080, 1920  # default output: 9:16 Shorts / Reels / TikTok
+STACK_TOP_RATIO = 0.4  # facecam band height in the stack layout, as a share of the height
 
 
 @dataclass
@@ -34,6 +34,7 @@ class RenderSpec:
     layout: str = "blur"
     crop_x: float = 0.5
     facecam_rect: str = ""  # "x,y,w,h" fractions of the source frame
+    size: tuple[int, int] = (W, H)  # (1080, 1350) for 4:5 carousel slides
     captions: bool = True
     font: str = ""
     highlight_bgr: str = "00E5FF"  # ASS colours are BGR: this is a warm yellow
@@ -71,21 +72,25 @@ def group_words(words: list[Word], max_words: int = 3, max_chars: int = 18, max_
     return groups
 
 
-def build_ass(words: list[Word], duration: float, hook: str, layout: str, font: str, highlight_bgr: str) -> str:
+def build_ass(words: list[Word], duration: float, hook: str, layout: str, font: str, highlight_bgr: str,
+              size: tuple[int, int] = (W, H)) -> str:
+    w, h = size
     # Vertical placement: under the video for blur, at the seam for stack, lower third for crop.
-    cap_margin = {"blur": 520, "stack": H - STACK_TOP_H - 110, "crop": 430}.get(layout, 520)
+    stack_top = int(h * STACK_TOP_RATIO)
+    cap_margin = {"blur": int(h * 0.27), "stack": h - stack_top - 110, "crop": int(h * 0.22)}.get(layout, int(h * 0.27))
     hook_size = 60 if layout == "stack" else 72
+    hook_margin = int(h * 0.078)
     header = f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: {W}
-PlayResY: {H}
+PlayResX: {w}
+PlayResY: {h}
 WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,7,3,2,60,60,{cap_margin},1
-Style: Hook,{font},{hook_size},&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,16,0,8,90,90,150,1
+Style: Hook,{font},{hook_size},&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,16,0,8,90,90,{hook_margin},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -124,7 +129,9 @@ def _parse_rect(rect: str) -> tuple[float, float, float, float] | None:
     return x, y, w, h
 
 
-def video_filter(layout: str, crop_x: float = 0.5, facecam_rect: str = "") -> str:
+def video_filter(layout: str, crop_x: float = 0.5, facecam_rect: str = "", size: tuple[int, int] = (W, H)) -> str:
+    W, H = size  # noqa: N806 - local frame size
+    stack_top = int(H * STACK_TOP_RATIO)
     crop_x = min(1.0, max(0.0, crop_x))
     if layout == "crop":
         return (
@@ -135,11 +142,11 @@ def video_filter(layout: str, crop_x: float = 0.5, facecam_rect: str = "") -> st
         rect = _parse_rect(facecam_rect)
         if rect:
             fx, fy, fw, fh = rect
-            bot_h = H - STACK_TOP_H
+            bot_h = H - stack_top
             return (
                 "[0:v]split=2[a][b];"
                 f"[a]crop=iw*{fw}:ih*{fh}:iw*{fx}:ih*{fy},"
-                f"scale={W}:{STACK_TOP_H}:force_original_aspect_ratio=increase,crop={W}:{STACK_TOP_H}[top];"
+                f"scale={W}:{stack_top}:force_original_aspect_ratio=increase,crop={W}:{stack_top}[top];"
                 f"[b]scale=-2:{bot_h},crop={W}:{bot_h}:(iw-{W})/2:0[bot];"
                 "[top][bot]vstack=inputs=2,setsar=1[v0]"
             )
@@ -149,7 +156,7 @@ def video_filter(layout: str, crop_x: float = 0.5, facecam_rect: str = "") -> st
         "[0:v]split=2[a][b];"
         f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=28:2,eq=brightness=-0.10[bg];"
         f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
-        "[bg][fg]overlay=(W-w)/2:(H-h)/2-110,setsar=1[v0]"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{int(H * 0.057)},setsar=1[v0]"
     )
 
 
@@ -171,10 +178,11 @@ def render(spec: RenderSpec) -> Path:
         spec.layout,
         spec.font or settings.caption_font,
         spec.highlight_bgr,
+        spec.size,
     )
     ass_path.write_text(ass, encoding="utf-8")
 
-    graph = video_filter(spec.layout, spec.crop_x, spec.facecam_rect) + f";[v0]ass={ass_path.name}[v]"
+    graph = video_filter(spec.layout, spec.crop_x, spec.facecam_rect, spec.size) + f";[v0]ass={ass_path.name}[v]"
     cmd = [
         "ffmpeg", "-y", "-v", "error",
         "-ss", f"{spec.start:.3f}", "-t", f"{duration:.3f}", "-i", str(spec.input_path.resolve()),

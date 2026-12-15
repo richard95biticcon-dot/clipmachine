@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 import re
 from datetime import timedelta
 from pathlib import Path
@@ -53,18 +54,17 @@ def source_rights(src: Source, creator: Optional[Creator]) -> str:
 # --- 1. Analyze -----------------------------------------------------------------
 
 
-def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
-    with session() as s:
-        src = s.get(Source, source_id)
-        if src is None:
-            raise ValueError(f"source {source_id} not found")
-        niche = s.get(Niche, src.niche_id)
-        creator = s.get(Creator, src.creator_id) if src.creator_id else None
-    src.status, src.error = "analyzing", ""
-    _save(src)
-    if src.kind == "capture":
-        return analyze_capture(src, niche, creator, picker)
+@dataclass
+class Prepared:
+    words: list[Word]
+    heatmap: list[dict]
+    peaks: list
+    live: bool = False
 
+
+def prepare_source(src: Source, status_after: str = "analyzing") -> Prepared:
+    """Metadata + word-timed transcript for a source. Free: platform captions, else local speech-to-text.
+    Saves words.json, so a second use (clips, then a carousel) costs nothing and takes no time."""
     wd = work_dir(src.id)
     words_path = wd / "words.json"
     words: list[Word] = load_words(words_path)
@@ -82,11 +82,7 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
     else:
         info = fetch_info(src.url)
         if info.is_live:
-            src.status, src.kind = "live_wait", "live"
-            _save(src)
-            enqueue("analyze_source", src.id, run_after=utcnow() + LIVE_RECHECK)
-            log.info("source %s is still live; re-checking in %s", src.id, LIVE_RECHECK)
-            return 0
+            return Prepared([], [], [], live=True)
         heatmap = info.heatmap
         src.title = src.title or info.title
         src.channel = src.channel or info.channel
@@ -108,10 +104,33 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
             audio = download_audio(src.url, wd)
             words = whisper_transcribe(audio, settings.whisper_model, settings.whisper_device)
             peaks += energy_peaks(audio_energy(audio))
-            src.status, src.error = "analyzing", ""
+            src.status, src.error = status_after, ""
             _save(src)
         peaks += heatmap_peaks(heatmap)
     save_words(words, words_path)
+    return Prepared(words, heatmap, peaks)
+
+
+def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
+    with session() as s:
+        src = s.get(Source, source_id)
+        if src is None:
+            raise ValueError(f"source {source_id} not found")
+        niche = s.get(Niche, src.niche_id)
+        creator = s.get(Creator, src.creator_id) if src.creator_id else None
+    src.status, src.error = "analyzing", ""
+    _save(src)
+    if src.kind == "capture":
+        return analyze_capture(src, niche, creator, picker)
+
+    prep = prepare_source(src)
+    if prep.live:
+        src.status, src.kind = "live_wait", "live"
+        _save(src)
+        enqueue("analyze_source", src.id, run_after=utcnow() + LIVE_RECHECK)
+        log.info("source %s is still live; re-checking in %s", src.id, LIVE_RECHECK)
+        return 0
+    words, heatmap, peaks = prep.words, prep.heatmap, prep.peaks
 
     costs.check_budget()
     pick_req = highlights.PickRequest(

@@ -17,8 +17,9 @@ from sqlmodel import func, select
 
 from ..config import settings
 from .. import costs
-from ..db import (LAYOUTS, PUBLISH_PLATFORMS, RIGHTS, RIGHTS_ALL, Account, Clip, Creator, Job, LiveEvent, Niche,
-                  Post, Source, Suggestion, engine, enqueue, session, utcnow)
+from ..carousel import carousel_signals
+from ..db import (LAYOUTS, PUBLISH_PLATFORMS, RIGHTS, RIGHTS_ALL, Account, Carousel, CarouselSlide, Clip, Creator, Job,
+                  LiveEvent, Niche, Post, Source, Suggestion, engine, enqueue, session, utcnow)
 from ..presets import PRESETS
 from ..publish import PUBLISHERS
 from ..transcript import fmt_ts, parse_ts
@@ -71,6 +72,29 @@ def _compact(n: int | float | None) -> str:
 
 
 templates.env.filters["compact"] = _compact
+templates.env.filters["carousel_cost"] = lambda seconds: costs.usd(costs.estimate_carousel(seconds or 0))
+
+
+def _carousel_hint(title: str, chapters=None, duration: float = 0.0) -> str:
+    """Tooltip text if the video looks carousel-friendly, else ''."""
+    score, why = carousel_signals(title or "", chapters or [], duration or 0)
+    return ", ".join(why) if score >= 3 else ""
+
+
+def _media_url(path: str) -> str:
+    """URL for a file under renders/ or exports/, with a version stamp so browsers show re-renders."""
+    p = Path(path)
+    for base, prefix in ((settings.renders_dir, "/media/renders/"), (settings.exports_dir, "/media/exports/")):
+        try:
+            rel = p.resolve().relative_to(base.resolve())
+        except ValueError:
+            continue
+        stamp = int(p.stat().st_mtime) if p.exists() else 0
+        return prefix + rel.as_posix() + f"?v={stamp}"
+    return ""
+
+
+templates.env.globals.update(carousel_hint=_carousel_hint, media_url=_media_url)
 templates.env.globals.update(RIGHTS=RIGHTS, RIGHTS_ALL=RIGHTS_ALL, LAYOUTS=LAYOUTS, PUBLISHERS=PUBLISHERS,
                              PUBLISH_PLATFORMS=PUBLISH_PLATFORMS, PRESETS=PRESETS)
 
@@ -142,6 +166,15 @@ def dashboard(request: Request):
     return templates.TemplateResponse(request, "dashboard.html", {"niches": niches, "stats": stats, "jobs": jobs,
                                                                   "settings": settings, "google_ready": google_ready,
                                                                   "spend": costs.summary()})
+
+
+@app.get("/setup/accounts")
+def setup_accounts(request: Request, niche_id: int | None = None):
+    from ..setup_prompts import PROMPTS
+
+    with session() as s:
+        niche = s.get(Niche, niche_id) if niche_id else s.exec(select(Niche).order_by(Niche.id)).first()
+    return templates.TemplateResponse(request, "setup_accounts.html", {"prompts": PROMPTS, "niche": niche})
 
 
 @app.get("/setup/check")
@@ -453,7 +486,13 @@ def source_page(request: Request, source_id: int):
     return templates.TemplateResponse(request, "source.html", {
         "src": src, "clips": clips, "creator": creator, "niche": niche, "embed": embed_info(src), "job": jobs[0] if jobs else None,
         "spent": costs.spent_on_source(source_id),
+        "carousels": _carousels_for(source_id),
     })
+
+
+def _carousels_for(source_id: int) -> list:
+    with session() as s:
+        return s.exec(select(Carousel).where(Carousel.source_id == source_id).order_by(Carousel.id.desc())).all()
 
 
 @app.post("/sources/{source_id}/clips")
@@ -653,6 +692,171 @@ async def clip_that(request: Request, source_id: int):
                         score=100, detail=f"manual: last {int(seconds)}s"))
         s.commit()
     return _back(request, "/live")
+
+
+# --- Carousels --------------------------------------------------------------------------
+
+
+def _restamp_carousel(carousel_id: int, all_images: bool = True) -> None:
+    """Slide numbers (2/7) are drawn on the images: after adding/removing/moving slides re-render the stills."""
+    with session() as s:
+        for sl in s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == carousel_id)).all():
+            if all_images and sl.kind != "clip":
+                sl.status = "pending"
+                s.add(sl)
+        s.commit()
+    enqueue("render_carousel", carousel_id)
+
+
+def _renumber(s, carousel_id: int) -> None:
+    rows = s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == carousel_id).order_by(CarouselSlide.position)).all()
+    for i, r in enumerate(rows, 1):
+        r.position = i
+        s.add(r)
+
+
+@app.post("/sources/{source_id}/carousel")
+def make_carousel(source_id: int):
+    src = _get(Source, source_id)
+    with session() as s:
+        ig = s.exec(select(Account).where(Account.niche_id == src.niche_id, Account.platform == "instagram")).first()
+        car = Carousel(niche_id=src.niche_id, source_id=src.id, title=src.title, handle=ig.handle if ig else "")
+        s.add(car)
+        s.commit()
+        s.refresh(car)
+    enqueue("plan_carousel", car.id)
+    return RedirectResponse(f"/carousels/{car.id}", status_code=303)
+
+
+@app.get("/carousels")
+def carousels_page(request: Request):
+    with session() as s:
+        cars = s.exec(select(Carousel).order_by(Carousel.id.desc()).limit(100)).all()
+        srcs = {x.id: x for x in s.exec(select(Source).where(Source.id.in_([c.source_id for c in cars]))).all()} if cars else {}
+        covers = {}
+        for c in cars:
+            first = s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == c.id).order_by(CarouselSlide.position)).first()
+            covers[c.id] = first
+    return templates.TemplateResponse(request, "carousels.html", {"cars": cars, "srcs": srcs, "covers": covers})
+
+
+@app.get("/carousels/{cid}")
+def carousel_page(request: Request, cid: int):
+    car = _get(Carousel, cid)
+    with session() as s:
+        slides = s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == cid).order_by(CarouselSlide.position)).all()
+        src = s.get(Source, car.source_id)
+        creator = s.get(Creator, src.creator_id) if src and src.creator_id else None
+    return templates.TemplateResponse(request, "carousel.html", {
+        "car": car, "slides": slides, "src": src, "creator": creator, "spent": costs.spent_on_source(car.source_id),
+        "zip_url": _media_url(car.export_path) if car.export_path else "",
+    })
+
+
+@app.post("/carousels/{cid}")
+async def update_carousel(request: Request, cid: int):
+    f = await _form(request)
+    action = f.get("action", "save")
+    if action == "delete":
+        with session() as s:
+            for sl in s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == cid)).all():
+                s.delete(sl)
+            s.delete(s.get(Carousel, cid))
+            s.commit()
+        return RedirectResponse("/carousels", status_code=303)
+    with session() as s:
+        car = s.get(Carousel, cid)
+        style_changed = any(k in f and f[k] != getattr(car, k) for k in ("handle", "accent"))
+        for k in ("title", "caption_text", "hashtags", "handle", "accent", "post_url"):
+            if k in f:
+                setattr(car, k, f[k])
+        if action == "export":
+            car.error = ""
+        s.add(car)
+        s.commit()
+    if action == "replan":
+        enqueue("plan_carousel", cid)
+    elif action == "rerender" or style_changed:
+        with session() as s:
+            for sl in s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == cid)).all():
+                sl.status = "pending"
+                s.add(sl)
+            s.commit()
+        enqueue("render_carousel", cid)
+    elif action == "export":
+        from ..carousel import export_carousel
+
+        try:
+            export_carousel(cid)
+        except (PermissionError, RuntimeError) as e:
+            with session() as s:
+                car = s.get(Carousel, cid)
+                car.error = str(e)
+                s.add(car)
+                s.commit()
+    return RedirectResponse(f"/carousels/{cid}", status_code=303)
+
+
+@app.post("/slides/{sid}")
+async def update_slide(request: Request, sid: int):
+    f = await _form(request)
+    action = f.get("action", "save")
+    with session() as s:
+        sl = s.get(CarouselSlide, sid)
+        if sl is None:
+            raise HTTPException(404)
+        cid = sl.carousel_id
+        if action == "delete":
+            s.delete(sl)
+            s.commit()
+            _renumber(s, cid)
+            s.commit()
+            _restamp_carousel(cid)
+            return RedirectResponse(f"/carousels/{cid}", status_code=303)
+        if action in ("up", "down"):
+            rows = s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == cid).order_by(CarouselSlide.position)).all()
+            i = next(k for k, r in enumerate(rows) if r.id == sid)
+            j = i - 1 if action == "up" else i + 1
+            if 0 <= j < len(rows):
+                rows[i].position, rows[j].position = rows[j].position, rows[i].position
+                s.add(rows[i])
+                s.add(rows[j])
+                s.commit()
+                _restamp_carousel(cid)
+            return RedirectResponse(f"/carousels/{cid}#slide{sid}", status_code=303)
+        for k in ("headline", "body", "kind"):
+            if k in f:
+                setattr(sl, k, f[k])
+        if f.get("start"):
+            sl.start = parse_ts(f["start"])
+        if f.get("end"):
+            sl.end = parse_ts(f["end"])
+        if sl.kind == "clip" and not (3 <= sl.end - sl.start <= 60):
+            sl.end = sl.start + min(60.0, max(3.0, sl.end - sl.start))
+        sl.status, sl.error = "pending", ""
+        s.add(sl)
+        s.commit()
+    enqueue("render_carousel", cid)
+    return RedirectResponse(f"/carousels/{cid}#slide{sid}", status_code=303)
+
+
+@app.post("/carousels/{cid}/slides")
+async def add_slide(request: Request, cid: int):
+    f = await _form(request)
+    with session() as s:
+        rows = s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == cid).order_by(CarouselSlide.position)).all()
+        pos = rows[-1].position if rows and rows[-1].kind == "cta" else len(rows) + 1  # keep the CTA last
+        for r in rows:
+            if r.position >= pos:
+                r.position += 1
+                s.add(r)
+        start = parse_ts(f.get("start") or "0")
+        end = parse_ts(f["end"]) if f.get("end") else start + 15
+        s.add(CarouselSlide(carousel_id=cid, position=pos, kind=f.get("kind", "quote"), start=start, end=end,
+                            headline=f.get("headline", ""), body=f.get("body", "")))
+        s.commit()
+    _restamp_carousel(cid)
+    return RedirectResponse(f"/carousels/{cid}", status_code=303)
 
 
 @app.get("/api/status")

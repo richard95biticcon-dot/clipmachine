@@ -61,6 +61,26 @@ Without the optional keys, discovery falls back to YouTube RSS. Pasting URLs, an
 6. **Publish queue**: tick the pages, then **Publish**. YouTube uploads directly. TikTok/IG get an export package on **Posts**
    (download the video + caption, post it, paste the live URL back for campaign submission).
 
+## Carousels (screenshots + clips, for Instagram)
+
+1. Videos with a list or a story get a **📚 carousel-friendly** badge in suggestions and the source feed (free check: list-style
+   titles like "7 money rules", chapters, long interviews).
+2. On a video page click **📚 Make carousel** (one AI call over the transcript, about $0.15 per hour of video).
+   The AI plans: a cover (hook headline on a strong frame), 4–8 slides mixing **screenshot + quote** (the speaker's exact words)
+   and **captioned clips** (3–60 s), and a closing follow/save slide, plus the post caption. It also scores how well the video fits.
+3. Preview the slides side by side (4:5, 1080×1350, as Instagram crops every slide to the first one's shape). Edit any
+   headline, quote, timestamp or slide type, reorder with ◀ ▶, add or delete slides, set your @handle and accent color.
+   Re-rendering is free (it runs on your computer).
+4. **⬇ Export for Instagram** gives a ZIP: `01_cover.jpg`, `02_quote.jpg`, `03_clip.mp4`, … and `caption.txt`. In Instagram:
+   + → Post → multi-select → pick the files in number order → add music (optional) → paste the caption.
+
+## Setting up your pages
+
+Dashboard → **🧭 Set up your pages**: type your brand name, handle and bio once, and copy a ready prompt for
+**Claude in Chrome** for each platform (YouTube channel, Facebook Page, Instagram professional account, TikTok).
+It does the clicking and typing; you do passwords, codes, phone checks and profile pictures. One page per platform per
+brand, created a few days apart.
+
 ## Live clipping
 
 Clip moments *while the stream is still live*, minutes after they happen.
