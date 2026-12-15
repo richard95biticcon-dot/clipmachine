@@ -48,8 +48,10 @@ class Recorder:
 
     def start(self) -> None:
         self.out_dir.mkdir(parents=True, exist_ok=True)
+        from ..ingest import cookie_args
+
         producer = self.producer_cmd or [
-            sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-part", "--hls-use-mpegts",
+            sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-part", "--hls-use-mpegts", *cookie_args(),
             "-f", f"best[height<={self.max_height}]/best", "-o", "-", self.url,
         ]
         log_file = open(self.out_dir / "recorder.log", "ab")

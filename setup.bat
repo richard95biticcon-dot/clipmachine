@@ -48,6 +48,17 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+".venv\Scripts\python.exe" -m pip install -U "yt-dlp[default,curl-cffi]"
+
+where deno >nul 2>nul
+if errorlevel 1 (
+  echo  Installing Deno - YouTube downloads need it...
+  winget install --id DenoLand.Deno -e --accept-source-agreements --accept-package-agreements
+  if errorlevel 1 (
+    echo  [!] Could not install Deno automatically. Run this in PowerShell, then reopen this window:
+    echo        winget install DenoLand.Deno
+  )
+)
 
 if not exist ".env" copy ".env.example" ".env" >nul
 

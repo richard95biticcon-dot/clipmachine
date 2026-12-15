@@ -41,6 +41,23 @@ def _run(job: Job) -> str:
     raise ValueError(f"unknown job kind {job.kind}")
 
 
+def friendly_error(err: str) -> str:
+    """Turn common platform errors into an explanation and a next step."""
+    low = err.lower()
+    if "429" in err or "too many requests" in low:
+        return ("YouTube is rate-limiting this computer (HTTP 429). Wait 30-60 minutes and click Analyze again. "
+                "If it keeps happening: run update.bat (installs Deno + the latest yt-dlp), and if YouTube asks you to "
+                "sign in, add CM_YTDLP_COOKIES_FROM_BROWSER=firefox to .env.  Details: " + err[-300:])
+    if "sign in to confirm" in low or "not a bot" in low:
+        return ("YouTube wants a signed-in browser. Add CM_YTDLP_COOKIES_FROM_BROWSER=firefox (or edge) to .env, "
+                "make sure you're logged in to YouTube in that browser, restart, and try again.  Details: " + err[-300:])
+    if "javascript runtime" in low or "n challenge" in low or "signature" in low:
+        return "yt-dlp needs Deno for YouTube: run update.bat (or: winget install DenoLand.Deno), then restart.  Details: " + err[-300:]
+    if "faster-whisper is not installed" in low:
+        return "This video has no usable captions and speech-to-text isn't installed: run setup.bat again."
+    return err
+
+
 def _mark_failed(job: Job, err: str) -> None:
     model = {"analyze_source": Source, "render_clip": Clip, "publish_post": Post}.get(job.kind)
     if not model:
@@ -48,7 +65,7 @@ def _mark_failed(job: Job, err: str) -> None:
     with session() as s:
         row = s.get(model, job.ref_id)
         if row is not None:
-            row.status, row.error = "failed", err[-2000:]
+            row.status, row.error = "failed", friendly_error(err)[-2000:]
             s.add(row)
             s.commit()
 

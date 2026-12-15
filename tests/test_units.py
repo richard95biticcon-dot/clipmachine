@@ -128,3 +128,54 @@ def test_google_client_config_sources(tmp_path, monkeypatch):
     (tmp_path / "client_secret_123-abc.apps.googleusercontent.com.json.json").write_text(
         _json.dumps({"web": {"client_id": "id2", "client_secret": "sec2"}}), encoding="utf-8")
     assert yt.client_config()["web"]["client_id"] == "id2"
+
+
+def test_caption_track_ranking_skips_translated():
+    from clipmachine.ingest import rank_caption_tracks
+
+    info = {
+        "subtitles": {},
+        "automatic_captions": {
+            "en": [{"ext": "json3", "url": "https://yt/timedtext?v=1&tlang=en"}],  # machine-translated: skipped
+            "en-orig": [{"ext": "json3", "url": "https://yt/timedtext?v=1&kind=asr"}],
+            "de": [{"ext": "json3", "url": "https://yt/timedtext?v=1&tlang=de"}],
+        },
+    }
+    assert [label for label, _ in rank_caption_tracks(info)] == ["automatic_captions:en-orig"]
+    info["subtitles"] = {"en-US": [{"ext": "json3", "url": "https://yt/timedtext?v=1&name=manual"}]}
+    assert [label for label, _ in rank_caption_tracks(info)][0] == "subtitles:en-US"
+
+
+def test_platform_transcript_survives_429(monkeypatch):
+    import json as _json
+
+    from clipmachine import ingest
+
+    monkeypatch.setattr(ingest.time, "sleep", lambda s: None)
+    info = ingest.MediaInfo(url="u", title="t", channel="c", duration=60, thumbnail="", is_live=False, platform="youtube",
+                            heatmap=[], chapters=[], raw={}, caption_tracks=[
+                                ("subtitles:en", [{"ext": "json3", "url": "A"}]),
+                                ("automatic_captions:en-orig", [{"ext": "json3", "url": "B"}])])
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "A":
+            raise Exception("HTTP Error 429: Too Many Requests")
+        return _json.dumps({"events": [{"tStartMs": 0, "dDurationMs": 1000, "segs": [{"utf8": "hello"}]}]})
+
+    words = ingest.platform_transcript(info, fetch=fetch)
+    assert [w.text for w in words] == ["hello"] and calls == ["A", "A", "B"]  # one retry on 429, then next track
+
+    def always_429(url):
+        raise Exception("HTTP Error 429: Too Many Requests")
+
+    assert ingest.platform_transcript(info, fetch=always_429) == []  # never raises -> audio fallback
+
+
+def test_friendly_errors():
+    from clipmachine.worker import friendly_error
+
+    assert "rate-limiting" in friendly_error("HTTPError: HTTP Error 429: Too Many Requests")
+    assert "COOKIES_FROM_BROWSER" in friendly_error("ERROR: Sign in to confirm you're not a bot")
+    assert friendly_error("something else") == "something else"

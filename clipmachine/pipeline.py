@@ -99,9 +99,17 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
         if not words:
             words = platform_transcript(info)
         if not words:
+            # No usable captions (none, translated only, or YouTube rate-limited them): transcribe locally.
+            minutes = max(1, int(src.duration / 60 / 4))
+            src.status = "transcribing"
+            src.error = (f"No captions from {src.platform}: transcribing the audio on this computer "
+                         f"(about {minutes}-{minutes * 2} min for this video; free, no AI cost).")
+            _save(src)
             audio = download_audio(src.url, wd)
             words = whisper_transcribe(audio, settings.whisper_model, settings.whisper_device)
             peaks += energy_peaks(audio_energy(audio))
+            src.status, src.error = "analyzing", ""
+            _save(src)
         peaks += heatmap_peaks(heatmap)
     save_words(words, words_path)
 

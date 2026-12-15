@@ -52,8 +52,10 @@ def probe_live(c: Creator) -> Optional[dict]:
     """Ask yt-dlp whether the creator is live. Offline channels raise, which means 'not live'."""
     import yt_dlp
 
+    from ..ingest import ydl_opts
+
     try:
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True}) as ydl:
+        with yt_dlp.YoutubeDL(ydl_opts()) as ydl:
             info = ydl.extract_info(live_url(c), download=False)
     except Exception as e:
         log.debug("%s not live: %s", c.name, e)

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,32 @@ _BASE_OPTS: dict[str, Any] = {
 }
 
 
+def cookie_opts() -> dict[str, Any]:
+    """Optional: let yt-dlp use your browser's YouTube login when YouTube asks 'confirm you're not a bot'.
+    CM_YTDLP_COOKIES_FROM_BROWSER=firefox (or edge/chrome) or CM_YTDLP_COOKIES_FILE=path/to/cookies.txt"""
+    browser = os.environ.get("CM_YTDLP_COOKIES_FROM_BROWSER", "").strip()
+    file = os.environ.get("CM_YTDLP_COOKIES_FILE", "").strip()
+    if file:
+        return {"cookiefile": file}
+    if browser:
+        return {"cookiesfrombrowser": (browser,)}
+    return {}
+
+
+def cookie_args() -> list[str]:
+    """The same as command-line arguments, for the live recorder."""
+    opts = cookie_opts()
+    if "cookiefile" in opts:
+        return ["--cookies", opts["cookiefile"]]
+    if "cookiesfrombrowser" in opts:
+        return ["--cookies-from-browser", opts["cookiesfrombrowser"][0]]
+    return []
+
+
+def ydl_opts(**extra: Any) -> dict[str, Any]:
+    return {**_BASE_OPTS, **cookie_opts(), **extra}
+
+
 @dataclass
 class MediaInfo:
     url: str
@@ -40,7 +68,7 @@ class MediaInfo:
     platform: str
     heatmap: list[dict[str, float]]  # [{start_time, end_time, value}] value 0..1
     chapters: list[dict[str, Any]]
-    caption_tracks: dict[str, list[dict[str, Any]]]
+    caption_tracks: list[tuple[str, list[dict[str, Any]]]]  # (label, formats), best first
     raw: dict[str, Any]
 
 
@@ -52,14 +80,29 @@ def _platform(info: dict[str, Any]) -> str:
     return "other"
 
 
+def rank_caption_tracks(info: dict[str, Any], lang: str = "en") -> list[tuple[str, list[dict[str, Any]]]]:
+    """English caption tracks, best first: human-made, then the original-language auto captions.
+
+    Machine-translated tracks (URL has tlang=) are what YouTube rate-limits hardest (HTTP 429), so
+    they are left out entirely; if only those exist we transcribe the audio ourselves instead.
+    """
+    def translated(fmts: list[dict[str, Any]]) -> bool:
+        return any("tlang=" in (f.get("url") or "") for f in fmts)
+
+    ranked: list[tuple[int, str, list[dict[str, Any]]]] = []
+    for kind, base in (("subtitles", 0), ("automatic_captions", 10)):
+        for key, fmts in (info.get(kind) or {}).items():
+            if not key.lower().startswith(lang) or not fmts or translated(fmts):
+                continue
+            score = base + (0 if key.endswith("-orig") else 1) + (0 if key == lang or key.startswith(lang + "-") else 2)
+            ranked.append((score, f"{kind}:{key}", fmts))
+    return [(label, fmts) for _, label, fmts in sorted(ranked, key=lambda r: r[0])]
+
+
 def fetch_info(url: str) -> MediaInfo:
-    with yt_dlp.YoutubeDL(_BASE_OPTS) as ydl:
+    with yt_dlp.YoutubeDL(ydl_opts()) as ydl:
         info = ydl.extract_info(url, download=False)
-    tracks: dict[str, list[dict[str, Any]]] = {}
-    # Prefer human captions, then auto-generated.
-    for kind in ("subtitles", "automatic_captions"):
-        for lang, fmts in (info.get(kind) or {}).items():
-            tracks.setdefault(lang, fmts)
+    tracks = rank_caption_tracks(info)
     return MediaInfo(
         url=info.get("webpage_url") or url,
         title=info.get("title") or "",
@@ -75,33 +118,38 @@ def fetch_info(url: str) -> MediaInfo:
     )
 
 
-def platform_transcript(info: MediaInfo, langs: tuple[str, ...] = ("en", "en-US", "en-orig", "en-GB")) -> list[Word]:
-    """Word-timed transcript from the platform's own caption track (json3), if any."""
-    chosen = None
-    for lang in langs:
-        if lang in info.caption_tracks:
-            chosen = info.caption_tracks[lang]
-            break
-    if chosen is None:
-        # Fall back to any English variant.
-        for lang, fmts in info.caption_tracks.items():
-            if lang.startswith("en"):
-                chosen = fmts
+def platform_transcript(info: MediaInfo, fetch=None) -> list[Word]:
+    """Word-timed transcript from the platform's own captions (json3). Never raises: if YouTube blocks or
+    rate-limits caption downloads (HTTP 429 is common), returns [] and the caller transcribes the audio."""
+    def default_fetch(url: str) -> str:
+        with yt_dlp.YoutubeDL(ydl_opts()) as ydl:
+            return ydl.urlopen(url).read().decode("utf-8")
+
+    fetch = fetch or default_fetch
+    for label, fmts in info.caption_tracks[:3]:
+        fmt = next((f for f in fmts if f.get("ext") == "json3"), None)
+        if not fmt:
+            continue
+        for attempt in range(2):
+            try:
+                words = parse_json3(json.loads(fetch(fmt["url"])))
+                if words:
+                    log.info("captions from %s (%d words)", label, len(words))
+                    return words
                 break
-    if not chosen:
-        return []
-    fmt = next((f for f in chosen if f.get("ext") == "json3"), None)
-    if not fmt:
-        return []
-    with yt_dlp.YoutubeDL(_BASE_OPTS) as ydl:
-        raw = ydl.urlopen(fmt["url"]).read().decode("utf-8")
-    return parse_json3(json.loads(raw))
+            except Exception as e:
+                log.warning("captions %s failed (%s)%s", label, e, ", retrying" if attempt == 0 else "")
+                if attempt == 0 and "429" in str(e):
+                    time.sleep(3)
+                else:
+                    break
+    return []
 
 
 def download_audio(url: str, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     opts = {
-        **_BASE_OPTS,
+        **ydl_opts(),
         "format": "bestaudio/best",
         "outtmpl": str(out_dir / "audio.%(ext)s"),
         "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}],
@@ -116,7 +164,7 @@ def download_section(url: str, start: float, end: float, out_path: Path, max_hei
     out_path.parent.mkdir(parents=True, exist_ok=True)
     stem = out_path.with_suffix("")
     opts = {
-        **_BASE_OPTS,
+        **ydl_opts(),
         "format": f"bv*[height<={max_height}]+ba/b[height<={max_height}]/b",
         "merge_output_format": "mp4",
         "outtmpl": str(stem) + ".%(ext)s",

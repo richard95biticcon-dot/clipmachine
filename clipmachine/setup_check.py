@@ -99,6 +99,23 @@ def check_tools() -> list[Check]:
         filters = subprocess.run([ff, "-hide_banner", "-filters"], capture_output=True, text=True).stdout
         out.append(Check("ffmpeg", "ok" if " ass " in filters else "fail",
                          "Works, captions supported." if " ass " in filters else "This ffmpeg can't burn captions (no libass). Install the Gyan.FFmpeg build."))
+    deno = shutil.which("deno")
+    try:
+        import yt_dlp_ejs  # noqa: F401
+
+        ejs = True
+    except ImportError:
+        ejs = False
+    import yt_dlp
+
+    ver = yt_dlp.version.__version__
+    if deno and ejs:
+        out.append(Check("YouTube downloader (yt-dlp + Deno)", "ok", f"Ready (yt-dlp {ver}). Run update.bat now and then: YouTube changes often."))
+    else:
+        missing = " and ".join(x for x, ok in (("Deno", deno), ("yt-dlp-ejs", ejs)) if not ok)
+        out.append(Check("YouTube downloader (yt-dlp + Deno)", "fail",
+                         f"Missing {missing}: YouTube videos may fail (errors like 429 or missing formats). Run update.bat, "
+                         "or in PowerShell: winget install DenoLand.Deno"))
     try:
         import faster_whisper  # noqa: F401
 
