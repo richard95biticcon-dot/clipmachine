@@ -16,8 +16,9 @@ from fastapi.templating import Jinja2Templates
 from sqlmodel import func, select
 
 from ..config import settings
+from .. import costs
 from ..db import (LAYOUTS, PUBLISH_PLATFORMS, RIGHTS, RIGHTS_ALL, Account, Clip, Creator, Job, LiveEvent, Niche,
-                  Post, Source, engine, enqueue, session, utcnow)
+                  Post, Source, Suggestion, engine, enqueue, session, utcnow)
 from ..presets import PRESETS
 from ..publish import PUBLISHERS
 from ..transcript import fmt_ts, parse_ts
@@ -57,6 +58,19 @@ app.mount("/media/exports", StaticFiles(directory=settings.exports_dir), name="e
 templates = Jinja2Templates(directory=HERE / "templates")
 templates.env.filters["ts"] = fmt_ts
 templates.env.filters["ago"] = lambda d: _ago(d)
+templates.env.filters["usd"] = costs.usd
+templates.env.filters["estimate"] = lambda seconds: costs.usd(costs.estimate_analyze(seconds or 0))
+
+
+def _compact(n: int | float | None) -> str:
+    n = float(n or 0)
+    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        if n >= size:
+            return f"{n / size:.1f}".rstrip("0").rstrip(".") + unit
+    return str(int(n))
+
+
+templates.env.filters["compact"] = _compact
 templates.env.globals.update(RIGHTS=RIGHTS, RIGHTS_ALL=RIGHTS_ALL, LAYOUTS=LAYOUTS, PUBLISHERS=PUBLISHERS,
                              PUBLISH_PLATFORMS=PUBLISH_PLATFORMS, PRESETS=PRESETS)
 
@@ -126,7 +140,8 @@ def dashboard(request: Request):
     except (ValueError, OSError):
         google_ready = False
     return templates.TemplateResponse(request, "dashboard.html", {"niches": niches, "stats": stats, "jobs": jobs,
-                                                                  "settings": settings, "google_ready": google_ready})
+                                                                  "settings": settings, "google_ready": google_ready,
+                                                                  "spend": costs.summary()})
 
 
 @app.get("/setup/check")
@@ -150,6 +165,9 @@ async def create_niche(request: Request):
         s.add(n)
         s.commit()
         s.refresh(n)
+    from ..discovery.suggest import start_background as start_suggest
+
+    start_suggest(n.id)  # free: YouTube/Twitch search, results appear on the niche page
     return RedirectResponse(f"/niches/{n.id}", status_code=303)
 
 
@@ -167,11 +185,86 @@ def niche_page(request: Request, niche_id: int, show: str = "active"):
         counts = dict(s.exec(
             select(Clip.source_id, func.count()).where(Clip.source_id.in_([x.id for x in sources]), Clip.status == "suggested").group_by(Clip.source_id)
         ).all())
+        sugg = s.exec(select(Suggestion).where(Suggestion.niche_id == niche_id, Suggestion.status == "new")).all()
+    from ..discovery import suggest as sg
+
     cmap = {c.id: c for c in creators}
     return templates.TemplateResponse(request, "niche.html", {
         "niche": niche, "creators": creators, "accounts": accounts, "sources": sources, "cmap": cmap,
         "counts": counts, "show": show, "settings": settings,
+        "sugg_live": sorted((x for x in sugg if x.kind == "live"), key=lambda x: -x.viewers)[:12],
+        "sugg_channels": sorted((x for x in sugg if x.kind == "channel"), key=lambda x: -x.subscribers)[:12],
+        "sugg_videos": sorted((x for x in sugg if x.kind == "video"), key=lambda x: -x.views)[:12],
+        "suggest_running": sg.is_running(niche_id), "suggest_errors": sg.last_errors(niche_id),
+        "quota": sg.quota_estimate(len(sg.terms_for(niche))), "per_hour": costs.estimate_analyze(3600),
     })
+
+
+@app.post("/niches/{niche_id}/suggest")
+async def run_suggest(request: Request, niche_id: int):
+    from ..discovery.suggest import start_background as start_suggest
+
+    f = await _form(request)
+    start_suggest(niche_id, f.get("query", ""))
+    return _back(request)
+
+
+@app.post("/suggestions/{sid}/add")
+def add_suggestion(request: Request, sid: int):
+    """Add the suggestion's channel to the watchlist as 'unverified' (no publishing until you have rights)."""
+    with session() as s:
+        x = s.get(Suggestion, sid)
+        if x is None:
+            raise HTTPException(404)
+        exists = s.exec(select(Creator).where(Creator.niche_id == x.niche_id, Creator.platform == x.platform,
+                                              Creator.channel_ref == x.channel_ref)).first()
+        if exists is None and x.channel_ref:
+            s.add(Creator(niche_id=x.niche_id, name=x.channel or x.channel_ref, platform=x.platform,
+                          channel_ref=x.channel_ref, rights="unverified"))
+        for same in s.exec(select(Suggestion).where(Suggestion.niche_id == x.niche_id,
+                                                    Suggestion.channel_ref == x.channel_ref,
+                                                    Suggestion.kind.in_(("channel", "live")))).all():
+            same.status = "added"
+            s.add(same)
+        if x.kind == "video":
+            x.status = "new"  # adding the channel keeps the video available to analyze
+            s.add(x)
+        s.commit()
+    return _back(request)
+
+
+@app.post("/suggestions/{sid}/dismiss")
+def dismiss_suggestion(request: Request, sid: int):
+    with session() as s:
+        x = s.get(Suggestion, sid)
+        if x:
+            x.status = "dismissed"
+            s.add(x)
+            s.commit()
+    return _back(request)
+
+
+@app.post("/suggestions/{sid}/analyze")
+def analyze_suggestion(sid: int):
+    with session() as s:
+        x = s.get(Suggestion, sid)
+        if x is None or x.kind != "video":
+            raise HTTPException(400, "only videos can be analyzed")
+        creator = s.exec(select(Creator).where(Creator.niche_id == x.niche_id, Creator.platform == x.platform,
+                                               Creator.channel_ref == x.channel_ref)).first()
+        src = s.exec(select(Source).where(Source.niche_id == x.niche_id, Source.url == x.ref)).first()
+        if src is None:
+            src = Source(niche_id=x.niche_id, creator_id=creator.id if creator else None, url=x.ref, platform=x.platform,
+                         title=x.title, channel=x.channel, thumbnail=x.thumbnail, duration=x.duration, viewers=x.views,
+                         discovered_via=f"search:{x.query}", meta_json=json.dumps({"rights": "unverified"}))
+        src.status, src.error = "queued", ""
+        x.status = "added"
+        s.add(src)
+        s.add(x)
+        s.commit()
+        s.refresh(src)
+    enqueue("analyze_source", src.id)
+    return RedirectResponse(f"/sources/{src.id}", status_code=303)
 
 
 @app.post("/niches/{niche_id}/edit")
@@ -359,6 +452,7 @@ def source_page(request: Request, source_id: int):
         jobs = s.exec(select(Job).where(Job.kind == "analyze_source", Job.ref_id == source_id).order_by(Job.id.desc()).limit(1)).all()
     return templates.TemplateResponse(request, "source.html", {
         "src": src, "clips": clips, "creator": creator, "niche": niche, "embed": embed_info(src), "job": jobs[0] if jobs else None,
+        "spent": costs.spent_on_source(source_id),
     })
 
 
@@ -539,6 +633,7 @@ def live_page(request: Request):
     return templates.TemplateResponse(request, "live.html", {
         "status": read_status(), "watch": watch, "events": events, "live_srcs": live_srcs, "clips": _live_clips(),
         "max_streams": os.environ.get("CM_LIVE_MAX_STREAMS", "3"),
+        "per_live": costs.estimate_live_moment(), "live_today": costs.spent_today("live"),
     })
 
 
@@ -566,4 +661,5 @@ def api_status():
         return {
             "pending_jobs": s.exec(select(func.count()).select_from(Job).where(Job.status.in_(("pending", "running")))).one(),
             "running": [f"{j.kind}#{j.ref_id}" for j in s.exec(select(Job).where(Job.status == "running")).all()],
+            "ai_today": round(costs.spent_today(), 4),
         }

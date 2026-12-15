@@ -52,3 +52,12 @@ table { width: 100%; border-collapse: collapse; } th, td { text-align: left; pad
 .checks { margin: 0; padding-left: 18px; } .checks .ok { color: #8be3b3; } .checks .warn { color: #f3cf6b; }
 code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .live-card { border-color: #6d1d20; } .ok-t { color: #8be3b3; }
+.price { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 6px; background: rgba(0,0,0,.25); margin-left: 4px; }
+.price.free { color: #8be3b3; }
+.suggest h2 { margin: 0; } h3.sub { margin: 14px 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.sugg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.sugg { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.sugg img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; } .sugg img.avatar { width: 36px; height: 36px; aspect-ratio: 1; border-radius: 50%; }
+.spend { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); margin-bottom: 10px; } .big { font-size: 22px; font-weight: 800; }
+.prices td { padding: 4px 8px; }
+.sugg .row { flex-wrap: wrap; gap: 6px; } .sugg button, .sugg .btn { white-space: nowrap; }

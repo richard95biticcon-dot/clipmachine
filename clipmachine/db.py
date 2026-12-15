@@ -5,6 +5,8 @@ Niche ──< Creator          (who we clip, and the rights we hold to do it)
   │   ──< Source ──< Clip ──< Post
 Job: background work queue (discover, analyze, render, publish).
 LiveEvent: a moment during a live stream (chat spike, loud moment, "clip that" press) to capture.
+Suggestion: a channel / video / live stream found by searching a niche, waiting to be added or dismissed.
+ApiUsage: every paid Claude call with its tokens and dollar cost.
 """
 from __future__ import annotations
 
@@ -179,6 +181,37 @@ class LiveEvent(SQLModel, table=True):
     capture_source_id: Optional[int] = None
     error: str = ""
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class Suggestion(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    niche_id: int = Field(foreign_key="niche.id", index=True)
+    platform: str  # youtube | twitch
+    kind: str  # channel | video | live
+    ref: str = Field(index=True)  # channel id / login / video URL
+    title: str = ""
+    channel: str = ""
+    channel_ref: str = ""  # what goes into Creator.channel_ref
+    thumbnail: str = ""
+    subscribers: int = 0
+    views: int = 0
+    viewers: int = 0
+    duration: float = 0.0
+    detail: str = ""
+    query: str = ""
+    status: str = "new"  # new | added | dismissed
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class ApiUsage(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    at: datetime = Field(default_factory=utcnow, index=True)
+    purpose: str = "analyze"  # analyze | live
+    ref_id: int = 0  # source id
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
 
 
 _engine = None

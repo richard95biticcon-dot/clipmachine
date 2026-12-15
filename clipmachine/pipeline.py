@@ -10,7 +10,7 @@ from typing import Optional
 
 from sqlmodel import func, select
 
-from . import highlights
+from . import costs, highlights
 from .config import settings
 from .db import RIGHTS, Account, Clip, Creator, Niche, Post, Source, enqueue, session, utcnow
 from .ingest import download_audio, download_section, fetch_info, platform_transcript
@@ -105,21 +105,24 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
         peaks += heatmap_peaks(heatmap)
     save_words(words, words_path)
 
-    cands = picker(
-        highlights.PickRequest(
-            words=words,
-            source_title=src.title,
-            creator=creator.name if creator else src.channel,
-            niche_name=niche.name if niche else "",
-            niche_style=niche.style_prompt if niche else "",
-            campaign_rules=creator.campaign_rules if creator else "",
-            peaks=peaks,
-            heatmap=heatmap,
-            max_clips=settings.candidates_per_source,
-            min_seconds=settings.min_clip_seconds,
-            max_seconds=settings.max_clip_seconds,
-        )
+    costs.check_budget()
+    pick_req = highlights.PickRequest(
+        words=words,
+        source_title=src.title,
+        creator=creator.name if creator else src.channel,
+        niche_name=niche.name if niche else "",
+        niche_style=niche.style_prompt if niche else "",
+        campaign_rules=creator.campaign_rules if creator else "",
+        peaks=peaks,
+        heatmap=heatmap,
+        max_clips=settings.candidates_per_source,
+        min_seconds=settings.min_clip_seconds,
+        max_seconds=settings.max_clip_seconds,
     )
+    try:
+        cands = picker(pick_req)
+    finally:
+        costs.record("analyze", src.id, pick_req.usage)
     default_tags = [t.strip().lstrip("#") for t in (niche.default_hashtags if niche else "").replace(",", " ").split() if t.strip()]
     with session() as s:
         for c in cands:
@@ -156,18 +159,28 @@ def analyze_capture(src: Source, niche: Optional[Niche], creator: Optional[Creat
             log.warning("live capture %s without transcript: %s", src.id, e)
 
     cands: list[highlights.Candidate] = []
-    if words:
+    try:
+        costs.check_budget()
+    except costs.BudgetExceeded as e:
+        log.warning("live capture %s: %s (keeping a raw cut)", src.id, e)
+        words_for_ai: list = []
+    else:
+        words_for_ai = words
+    if words_for_ai:
+        pick_req = highlights.PickRequest(
+            words=words, source_title=src.title, creator=creator.name if creator else src.channel,
+            niche_name=niche.name if niche else "", niche_style=niche.style_prompt if niche else "",
+            campaign_rules=creator.campaign_rules if creator else "",
+            peaks=[Peak(max(0.0, trig - 6), trig + 6, 1.0, f"live trigger: {meta.get('detail', '')}")],
+            max_clips=1, min_seconds=min(10, settings.min_clip_seconds),
+            max_seconds=min(60, settings.max_clip_seconds),
+        )
         try:
-            cands = picker(highlights.PickRequest(
-                words=words, source_title=src.title, creator=creator.name if creator else src.channel,
-                niche_name=niche.name if niche else "", niche_style=niche.style_prompt if niche else "",
-                campaign_rules=creator.campaign_rules if creator else "",
-                peaks=[Peak(max(0.0, trig - 6), trig + 6, 1.0, f"live trigger: {meta.get('detail', '')}")],
-                max_clips=1, min_seconds=min(10, settings.min_clip_seconds),
-                max_seconds=min(60, settings.max_clip_seconds),
-            ))
+            cands = picker(pick_req)
         except Exception as e:  # never lose a live moment because the picker failed
             log.warning("picker failed on live capture %s: %s", src.id, e)
+        finally:
+            costs.record("live", src.id, pick_req.usage)
     default_tags = " ".join(t.strip().lstrip("#") for t in (niche.default_hashtags if niche else "").replace(",", " ").split())
     if cands:
         c = cands[0]

@@ -54,6 +54,11 @@ class Settings:
     # Claude (clip selection). Credentials come from ANTHROPIC_API_KEY or `ant auth login`.
     claude_model: str = field(default_factory=lambda: _env("CM_CLAUDE_MODEL", "claude-opus-5-5"))
     claude_effort: str = field(default_factory=lambda: _env("CM_CLAUDE_EFFORT", "medium"))
+    # Spending: what you loaded on the Claude Console, and a hard daily stop for automatic AI work.
+    claude_budget_usd: float = field(default_factory=lambda: float(_env("CM_CLAUDE_BUDGET_USD", "0") or 0))
+    claude_daily_cap_usd: float = field(default_factory=lambda: float(_env("CM_CLAUDE_DAILY_CAP_USD", "10") or 0))
+    language: str = field(default_factory=lambda: _env("CM_LANGUAGE", "en"))
+    region: str = field(default_factory=lambda: _env("CM_REGION", "US"))
 
     # Discovery
     youtube_api_key: str = field(default_factory=lambda: _env("YOUTUBE_API_KEY"))

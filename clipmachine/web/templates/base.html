@@ -24,7 +24,8 @@
     try {
       const r = await fetch('/api/status'); const s = await r.json();
       document.getElementById('jobstatus').textContent =
-        s.pending_jobs ? `⚙ ${s.pending_jobs} job(s) queued` + (s.running.length ? ` · running ${s.running.join(', ')}` : '') : '● idle';
+        (s.pending_jobs ? `⚙ ${s.pending_jobs} job(s) queued` + (s.running.length ? ` · running ${s.running.join(', ')}` : '') : '● idle')
+        + ` · AI today $${(s.ai_today || 0).toFixed(2)}`;
     } catch (e) {}
   }
   poll(); setInterval(poll, 4000);

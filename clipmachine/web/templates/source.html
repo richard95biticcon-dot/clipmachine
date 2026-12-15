@@ -8,12 +8,13 @@
     <p class="muted small">{{ src.platform }} · {{ src.channel }} {% if src.duration %}· {{ src.duration|ts }}{% endif %} · <span class="st {{ src.status }}">{{ src.status }}</span>
       {% if creator %}· <span class="pill {{ 'ok' if creator.can_publish else 'warn' }}">{{ creator.rights }}</span>{% endif %}
       · <a href="{{ src.url }}" target="_blank" rel="noopener">open original</a></p>
+    {% if spent %}<p class="small">AI cost for this video so far: <b>{{ spent|usd }}</b></p>{% endif %}
     {% if src.error %}<p class="err small">{{ src.error }}</p>{% endif %}
     {% if src.status in ('queued','analyzing') %}<p class="hint small">Analyzing: fetching transcript and picking clips. This page refreshes itself.</p>{% endif %}
     {% if src.status == 'live_wait' %}<p class="hint small">Still live. We'll analyze the VOD automatically once the stream ends.</p>{% endif %}
   </div>
   <div class="row">
-    <form method="post" action="/sources/{{ src.id }}/analyze"><button class="ghost">{{ 'Re-analyze' if clips else 'Analyze' }}</button></form>
+    <form method="post" action="/sources/{{ src.id }}/analyze"><button class="ghost" title="AI picks the best clips (estimate)">{{ 'Re-analyze' if clips else 'Analyze' }} <span class="price">~{{ src.duration|estimate }}</span></button></form>
     <form method="post" action="/sources/{{ src.id }}/approve-top" class="row"><input type="hidden" name="n" value="3"><button title="Approve and render the 3 highest-scoring suggestions">✓ Approve top 3</button></form>
   </div>
 </section>

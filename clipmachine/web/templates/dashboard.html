@@ -47,6 +47,27 @@
 </details>
 
 <section class="card">
+  <h3>💵 AI spending (Claude: the only thing that costs money)</h3>
+  <div class="grid spend">
+    <div><div class="muted small">Today</div><div class="big">{{ spend.today|usd if spend.today else '$0.00' }}</div>
+      <div class="muted small">daily cap {{ spend.cap|usd if spend.cap else 'off' }}</div></div>
+    <div><div class="muted small">This month</div><div class="big">{{ spend.month|usd if spend.month else '$0.00' }}</div></div>
+    <div><div class="muted small">All time</div><div class="big">{{ spend.total|usd if spend.total else '$0.00' }}</div></div>
+    {% if spend.budget %}
+    <div><div class="muted small">Left of {{ spend.budget|usd }}</div><div class="big ok-t">{{ spend.left|usd }}</div>
+      <div class="muted small">≈ {{ spend.hours_left|round|int }} hours of video</div></div>
+    {% endif %}
+  </div>
+  <table class="small prices">
+    <tr><td>Analyze a video (AI picks clips)</td><td><b>~{{ spend.per_hour|usd }}</b> per hour of video</td></tr>
+    <tr><td>Live moment (AI trims it)</td><td><b>~{{ spend.per_live|usd }}</b> each</td></tr>
+    <tr><td>Search channels, Discover, Find live now, Test my keys</td><td><span class="price free">free</span> (YouTube/Twitch give free daily quota)</td></tr>
+    <tr><td>Rendering clips, publishing, exports</td><td><span class="price free">free</span> (runs on your computer)</td></tr>
+  </table>
+  {% if not spend.budget %}<p class="muted small">Tip: add <code>CM_CLAUDE_BUDGET_USD=200</code> to .env to see what's left of your credits.</p>{% endif %}
+</section>
+
+<section class="card">
   <h3>Setup status</h3>
   <ul class="checks">
     <li class="{{ 'ok' if settings.youtube_api_key else 'warn' }}">YouTube Data API key {{ '✓' if settings.youtube_api_key else '- RSS discovery still works; live status/viewers need YOUTUBE_API_KEY' }}</li>

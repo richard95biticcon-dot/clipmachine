@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 import anthropic
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, PrivateAttr, ValidationError
 
 from .config import settings
 from .signals import Peak, heat_at
@@ -87,6 +87,7 @@ class _ClipOut(BaseModel):
 
 class _Response(BaseModel):
     clips: list[_ClipOut]
+    _usage: dict = PrivateAttr(default_factory=dict)  # tokens actually billed for this call
 
 
 @dataclass
@@ -117,6 +118,7 @@ class PickRequest:
     max_clips: int = 8
     min_seconds: int = 15
     max_seconds: int = 90
+    usage: dict = field(default_factory=dict)  # filled by pick_clips: total billed tokens
 
 
 # Models that accept the server-side refusal fallback parameter.
@@ -135,6 +137,12 @@ def _call_claude(client: anthropic.Anthropic, system: str, user: str) -> _Respon
     if settings.claude_model.startswith(_FALLBACK_MODELS):
         kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
     resp = client.beta.messages.create(**kwargs)
+    u = resp.usage
+    usage = {
+        "input_tokens": (u.input_tokens or 0) + (getattr(u, "cache_creation_input_tokens", 0) or 0)
+        + (getattr(u, "cache_read_input_tokens", 0) or 0),
+        "output_tokens": u.output_tokens or 0,
+    }
     if resp.stop_reason == "refusal":
         cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
         raise RuntimeError(f"Model declined to analyze this transcript (category: {cat})")
@@ -142,9 +150,11 @@ def _call_claude(client: anthropic.Anthropic, system: str, user: str) -> _Respon
         raise RuntimeError("Clip picker ran out of output tokens; lower CM_CANDIDATES_PER_SOURCE")
     text = next((b.text for b in resp.content if b.type == "text"), "")
     try:
-        return _Response.model_validate(json.loads(text))
+        out = _Response.model_validate(json.loads(text))
     except (json.JSONDecodeError, ValidationError) as e:
         raise RuntimeError(f"Clip picker returned invalid JSON: {e}") from e
+    out._usage = usage
+    return out
 
 
 def _windows(words: list[Word]) -> list[tuple[float, float]]:
@@ -212,11 +222,15 @@ def pick_clips(
     windows = _windows(req.words)
     per_window = max(2, min(req.max_clips, round(req.max_clips * 1.5 / len(windows)) + 1))
 
-    def run(win: tuple[float, float]) -> list[_ClipOut]:
-        return call(client, SYSTEM_PROMPT, _build_user_prompt(req, *win, per_window)).clips
+    def run_full(win: tuple[float, float]) -> _Response:
+        return call(client, SYSTEM_PROMPT, _build_user_prompt(req, *win, per_window))
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(run, windows))
+        responses = list(pool.map(run_full, windows))
+    for r in responses:
+        for k, v in getattr(r, "_usage", {}).items():
+            req.usage[k] = req.usage.get(k, 0) + v
+    results = [r.clips for r in responses]
 
     cands: list[Candidate] = []
     for out in (c for batch in results for c in batch):

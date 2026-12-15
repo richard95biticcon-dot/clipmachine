@@ -4,19 +4,85 @@
 <section class="row between">
   <div><h1>{{ niche.name }}</h1><p class="muted">{{ niche.description }}</p></div>
   <div class="row">
-    <form method="post" action="/niches/{{ niche.id }}/discover"><button>↻ Discover now</button></form>
-    <form method="post" action="/niches/{{ niche.id }}/live-search"><button class="ghost" title="YouTube keyword live search (100 API units per keyword)">🔴 Find live now</button></form>
+    <form method="post" action="/niches/{{ niche.id }}/discover"><button title="Checks your watchlist for new videos and streams. No AI, costs $0.">↻ Discover now <span class="price free">free</span></button></form>
+    <form method="post" action="/niches/{{ niche.id }}/live-search"><button class="ghost" title="Searches YouTube for live streams on your keywords. Costs $0: it uses 100 of the 10,000 free daily YouTube units per keyword.">🔴 Find live now <span class="price free">free</span></button></form>
   </div>
 </section>
 
 <div class="cols">
 <div class="main-col">
+  <section class="card suggest">
+    <div class="row between">
+      <h2>🔎 Top channels & videos for this niche</h2>
+      {% if suggest_running %}<span class="st running">searching…</span>{% endif %}
+    </div>
+    <form method="post" action="/niches/{{ niche.id }}/suggest" class="row wrap">
+      <input name="query" class="grow" value="{{ niche.keywords }}" placeholder="search terms, comma-separated (e.g. kick irl, just chatting)">
+      <button title="Searches YouTube + Twitch. No AI, costs $0 (uses ~{{ quota }} of 10,000 free daily YouTube units)">Search <span class="price free">free</span></button>
+    </form>
+    {% for e in suggest_errors %}<div class="err small">{{ e }}</div>{% endfor %}
+    {% if not (sugg_channels or sugg_videos or sugg_live) and not suggest_running %}
+      <p class="muted small">No suggestions yet. Hit Search.</p>
+    {% endif %}
+    {% if sugg_live %}
+    <h3 class="sub">Live now</h3>
+    <div class="sugg-grid">
+      {% for x in sugg_live %}
+      <div class="sugg">
+        {% if x.thumbnail %}<img src="{{ x.thumbnail }}" alt="" loading="lazy">{% endif %}
+        <div class="small"><b>{{ x.channel }}</b> <span class="pill live">● {{ '{:,}'.format(x.viewers) if x.viewers else 'LIVE' }}</span></div>
+        <div class="muted small trunc" title="{{ x.title }}">{{ x.platform }} · {{ x.detail or x.title }}</div>
+        <div class="row">
+          <form method="post" action="/suggestions/{{ x.id }}/add"><button class="sm" title="Add to watchlist (free)">+ Watchlist</button></form>
+          <a class="btn sm ghost" href="{{ 'https://www.twitch.tv/' ~ x.ref if x.platform == 'twitch' else x.ref }}" target="_blank" rel="noopener">Watch</a>
+          <form method="post" action="/suggestions/{{ x.id }}/dismiss"><button class="sm ghost" title="Hide">✕</button></form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if sugg_channels %}
+    <h3 class="sub">Top channels</h3>
+    <div class="sugg-grid">
+      {% for x in sugg_channels %}
+      <div class="sugg">
+        <div class="row">{% if x.thumbnail %}<img class="avatar" src="{{ x.thumbnail }}" alt="" loading="lazy">{% endif %}
+          <div class="small"><b>{{ x.channel }}</b><div class="muted">{{ x.platform }}{% if x.subscribers %} · {{ x.subscribers|compact }} subs{% endif %}</div></div></div>
+        <div class="muted small trunc" title="{{ x.detail }}">{{ x.detail }}</div>
+        <div class="row">
+          <form method="post" action="/suggestions/{{ x.id }}/add"><button class="sm" title="Add to watchlist (free)">+ Watchlist</button></form>
+          <a class="btn sm ghost" href="https://www.google.com/search?q={{ x.channel|urlencode }}+clipping+campaign" target="_blank" rel="noopener" title="Look for a paid clipping campaign for this creator">Campaign?</a>
+          <form method="post" action="/suggestions/{{ x.id }}/dismiss"><button class="sm ghost" title="Hide">✕</button></form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if sugg_videos %}
+    <h3 class="sub">Top videos this month</h3>
+    <div class="sugg-grid">
+      {% for x in sugg_videos %}
+      <div class="sugg">
+        {% if x.thumbnail %}<img src="{{ x.thumbnail }}" alt="" loading="lazy">{% endif %}
+        <div class="small trunc" title="{{ x.title }}"><b>{{ x.title }}</b></div>
+        <div class="muted small">{{ x.channel }} · {{ x.views|compact }} views{% if x.duration %} · {{ x.duration|ts }}{% endif %}</div>
+        <div class="row">
+          <form method="post" action="/suggestions/{{ x.id }}/analyze"><button class="sm" title="AI picks the best clips from this video">Analyze <span class="price">~{{ x.duration|estimate }}</span></button></form>
+          <form method="post" action="/suggestions/{{ x.id }}/add"><button class="sm ghost" title="Add this channel to the watchlist (free)">+ Channel</button></form>
+          <form method="post" action="/suggestions/{{ x.id }}/dismiss"><button class="sm ghost" title="Hide">✕</button></form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
   <section class="card">
     <form method="post" action="/niches/{{ niche.id }}/sources" class="row wrap">
-      <input name="url" placeholder="Paste a YouTube / Twitch / Kick video, VOD or stream URL" class="grow" required>
+      <input name="url" placeholder="Or paste a specific YouTube / Twitch / Kick video, VOD or stream URL" class="grow" required>
       <select name="creator_id"><option value="">Creator…</option>{% for c in creators %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select>
       <select name="rights" title="Only used when no creator is selected">{% for r in RIGHTS_ALL %}<option {% if r=='unverified' %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
-      <button>Analyze</button>
+      <button title="AI picks the best clips">Analyze <span class="price">~{{ per_hour|usd }}/hr of video</span></button>
     </form>
   </section>
 
@@ -43,7 +109,7 @@
     </div>
     <div class="actions">
       {% if s.status in ('new','failed','skipped','ready') and s.kind != 'live' %}
-      <form method="post" action="/sources/{{ s.id }}/analyze"><button class="sm">{{ 'Re-analyze' if s.status=='ready' else 'Analyze' }}</button></form>
+      <form method="post" action="/sources/{{ s.id }}/analyze"><button class="sm" title="AI picks the best clips (estimate)">{{ 'Re-analyze' if s.status=='ready' else 'Analyze' }} <span class="price">~{{ s.duration|estimate }}</span></button></form>
       {% endif %}
       <a class="btn sm ghost" href="{{ s.url }}" target="_blank" rel="noopener">Open</a>
       <form method="post" action="/sources/{{ s.id }}/skip"><button class="sm ghost">{{ 'Unskip' if s.status=='skipped' else 'Skip' }}</button></form>
@@ -138,3 +204,4 @@
 </aside>
 </div>
 {% endblock %}
+{% block scripts %}{% if suggest_running %}<script>setTimeout(() => location.reload(), 3000);</script>{% endif %}{% endblock %}

@@ -7,6 +7,7 @@
     <p class="muted small">
       {% if status.running %}<span class="pill ok">● watcher running</span>{% else %}<span class="pill warn">watcher not running</span> start the app with <code>python -m clipmachine serve</code>{% endif %}
       · recording {{ status.sessions|length }} / {{ status.max_streams or max_streams }} streams · live check every 2 min
+      · each live moment <b>~{{ per_live|usd }}</b> of AI · live AI today <b>{{ live_today|usd if live_today else '$0.00' }}</b>
     </p>
   </div>
   <button class="ghost" id="alerts" onclick="enableAlerts()">🔔 Enable alerts</button>
