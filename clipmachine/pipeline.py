@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import timedelta
 from pathlib import Path
 from typing import Optional
@@ -23,7 +24,8 @@ LIVE_PRIORITY = 10
 
 
 def is_local(url: str) -> bool:
-    return url.startswith("file://") or url.startswith("/")
+    """A file on this machine: file:// URLs, /unix/paths, C:\\windows\\paths and \\\\server\\shares."""
+    return url.startswith(("file://", "/", "\\\\")) or bool(re.match(r"^[A-Za-z]:[\\/]", url))
 
 
 def local_path(url: str) -> Path:

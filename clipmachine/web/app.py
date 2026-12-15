@@ -41,6 +41,10 @@ async def lifespan(app: FastAPI):
     yield
     for stop in stops:
         stop.set()
+    if os.environ.get("CM_RUN_LIVE", "1") != "0":
+        from ..live.manager import wait_stopped
+
+        wait_stopped()
 
 
 app = FastAPI(title="Clip Machine", lifespan=lifespan)

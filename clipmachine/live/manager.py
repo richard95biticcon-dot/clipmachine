@@ -308,7 +308,10 @@ class LiveManager:
             })
         tmp = self.status_path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"updated": now, "max_streams": self.max_streams, "sessions": rows}))
-        tmp.replace(self.status_path)
+        try:
+            tmp.replace(self.status_path)
+        except PermissionError:  # Windows: the dashboard is reading it right now; next tick will write it
+            pass
 
     def run(self, stop: threading.Event, every: float = 1.0) -> None:
         log.info("live manager started (max %s streams)", self.max_streams)
@@ -332,7 +335,18 @@ def read_status() -> dict:
     return data
 
 
+_thread: Optional[threading.Thread] = None
+
+
 def start_background() -> threading.Event:
+    global _thread
     stop = threading.Event()
-    threading.Thread(target=LiveManager().run, args=(stop,), name="clipmachine-live", daemon=True).start()
+    _thread = threading.Thread(target=LiveManager().run, args=(stop,), name="clipmachine-live", daemon=True)
+    _thread.start()
     return stop
+
+
+def wait_stopped(timeout: float = 15.0) -> None:
+    """Give the live thread time to stop its recorders (ffmpeg/yt-dlp) before the app exits."""
+    if _thread is not None:
+        _thread.join(timeout)

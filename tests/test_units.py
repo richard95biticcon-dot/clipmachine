@@ -81,3 +81,28 @@ def test_pick_clips_snaps_dedupes_and_scores():
     assert out[0].hashtags == ["x"]
     assert out[0].score == 85.0
     assert "<transcript>" in calls[0]
+
+
+def test_is_local_paths():
+    from clipmachine.pipeline import is_local
+
+    for p in ("/home/me/a.mp4", "file:///x.mp4", r"C:\Users\Me\clip.ts", "D:/videos/a.mp4", r"\\nas\share\a.mp4"):
+        assert is_local(p), p
+    for u in ("https://www.youtube.com/watch?v=abc", "https://www.twitch.tv/videos/1", "kick.com/x"):
+        assert not is_local(u), u
+
+
+def test_dotenv_parsing():
+    from clipmachine.config import parse_dotenv
+
+    text = """# comment
+ANTHROPIC_API_KEY=sk-ant-abc#123
+YOUTUBE_API_KEY=            # Google Cloud -> API key
+CM_LIVE_MAX_STREAMS=3        # streams at once
+CM_CAPTION_FONT="Arial Black"
+QUOTED='a # not a comment'
+EMPTY=
+"""
+    env = parse_dotenv(text)
+    assert env == {"ANTHROPIC_API_KEY": "sk-ant-abc#123", "CM_LIVE_MAX_STREAMS": "3",
+                   "CM_CAPTION_FONT": "Arial Black", "QUOTED": "a # not a comment"}

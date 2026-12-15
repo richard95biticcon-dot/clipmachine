@@ -2,24 +2,44 @@
 from __future__ import annotations
 
 import os
+import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 
-def _load_dotenv(path: Path) -> None:
-    """Minimal .env loader so we don't need python-dotenv."""
-    if not path.exists():
-        return
-    for line in path.read_text().splitlines():
+def parse_dotenv(text: str) -> dict[str, str]:
+    """KEY=value lines; '# comments' (whole-line or after a space) ignored; quotes optional; empty values skipped."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        value = value.strip()
+        if value[:1] in ("'", '"') and value[:1] in value[1:]:
+            value = value[1:value.index(value[0], 1)]
+        else:
+            value = re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip()
+        if key.strip() and value:
+            out[key.strip()] = value
+    return out
+
+
+def _load_dotenv(path: Path) -> None:
+    """Minimal .env loader so we don't need python-dotenv. Real environment variables win."""
+    if not path.exists():
+        return
+    for key, value in parse_dotenv(path.read_text(encoding="utf-8-sig")).items():
+        os.environ.setdefault(key, value)
 
 
 ROOT = Path(__file__).resolve().parent.parent
 _load_dotenv(ROOT / ".env")
+
+
+# A bold-capable font that ships with each OS (override with CM_CAPTION_FONT).
+_DEFAULT_FONT = "Arial" if sys.platform in ("win32", "darwin") else "DejaVu Sans"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -50,7 +70,7 @@ class Settings:
     whisper_device: str = field(default_factory=lambda: _env("CM_WHISPER_DEVICE", "auto"))
 
     # Rendering
-    caption_font: str = field(default_factory=lambda: _env("CM_CAPTION_FONT", "DejaVu Sans"))
+    caption_font: str = field(default_factory=lambda: _env("CM_CAPTION_FONT", _DEFAULT_FONT))
     max_clip_seconds: int = field(default_factory=lambda: int(_env("CM_MAX_CLIP_SECONDS", "90")))
     min_clip_seconds: int = field(default_factory=lambda: int(_env("CM_MIN_CLIP_SECONDS", "15")))
     candidates_per_source: int = field(default_factory=lambda: int(_env("CM_CANDIDATES_PER_SOURCE", "8")))
