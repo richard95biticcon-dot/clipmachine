@@ -97,3 +97,17 @@ def test_web_pages_render(sample_video: Path):
             creator = s.exec(select(Creator).where(Creator.name == "Kai")).one()
         assert creator.channel_ref == "kai"
         assert "manual" in client.get(src_url).text
+
+
+def test_setup_check_page_without_keys(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from clipmachine.web.app import app
+
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    with TestClient(app) as client:
+        page = client.get("/setup/check").text
+    assert "Claude API key" in page and "Missing: put ANTHROPIC_API_KEY" in page
+    assert "Twitch app credentials" in page and "ffmpeg" in page
+    assert "Test my keys" in client.get("/").text

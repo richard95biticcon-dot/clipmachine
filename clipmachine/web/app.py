@@ -119,7 +119,21 @@ def dashboard(request: Request):
                 "accounts": s.exec(select(func.count()).select_from(Account).where(Account.niche_id == n.id)).one(),
             }
         jobs = s.exec(select(Job).order_by(Job.id.desc()).limit(12)).all()
-    return templates.TemplateResponse(request, "dashboard.html", {"niches": niches, "stats": stats, "jobs": jobs, "settings": settings})
+    from ..publish.youtube import client_config
+
+    try:
+        google_ready = client_config() is not None
+    except (ValueError, OSError):
+        google_ready = False
+    return templates.TemplateResponse(request, "dashboard.html", {"niches": niches, "stats": stats, "jobs": jobs,
+                                                                  "settings": settings, "google_ready": google_ready})
+
+
+@app.get("/setup/check")
+def setup_check(request: Request):
+    from ..setup_check import run_all
+
+    return templates.TemplateResponse(request, "setup_check.html", {"checks": run_all()})
 
 
 @app.post("/niches")

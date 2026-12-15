@@ -64,6 +64,9 @@ class Settings:
     google_client_secrets: Path = field(
         default_factory=lambda: Path(_env("GOOGLE_CLIENT_SECRETS", str(ROOT / "client_secret.json")))
     )
+    # Alternative to the JSON file: paste the OAuth client's ID + secret into .env.
+    google_client_id: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
+    google_client_secret: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET"))
 
     # Transcription fallback (only used when the platform has no captions)
     whisper_model: str = field(default_factory=lambda: _env("CM_WHISPER_MODEL", "small"))

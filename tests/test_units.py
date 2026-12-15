@@ -106,3 +106,25 @@ EMPTY=
     env = parse_dotenv(text)
     assert env == {"ANTHROPIC_API_KEY": "sk-ant-abc#123", "CM_LIVE_MAX_STREAMS": "3",
                    "CM_CAPTION_FONT": "Arial Black", "QUOTED": "a # not a comment"}
+
+
+def test_google_client_config_sources(tmp_path, monkeypatch):
+    import dataclasses
+    import json as _json
+
+    from clipmachine import config as cfg
+    from clipmachine.publish import youtube as yt
+
+    # 1. .env values win
+    monkeypatch.setattr(yt, "settings", dataclasses.replace(cfg.settings, google_client_id="id1", google_client_secret="sec1",
+                                                            google_client_secrets=tmp_path / "missing.json"))
+    c = yt.client_config()
+    assert c["web"]["client_id"] == "id1" and c["web"]["redirect_uris"][0].endswith("/oauth/google/callback")
+    # 2. a downloaded file with Google's long name (even with a doubled .json) is found in the app folder
+    monkeypatch.setattr(yt, "settings", dataclasses.replace(cfg.settings, google_client_id="", google_client_secret="",
+                                                            google_client_secrets=tmp_path / "missing.json"))
+    monkeypatch.setattr(cfg, "ROOT", tmp_path)
+    assert yt.client_config() is None
+    (tmp_path / "client_secret_123-abc.apps.googleusercontent.com.json.json").write_text(
+        _json.dumps({"web": {"client_id": "id2", "client_secret": "sec2"}}), encoding="utf-8")
+    assert yt.client_config()["web"]["client_id"] == "id2"

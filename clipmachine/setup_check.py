@@ -1,0 +1,112 @@
+"""'Test my keys': verify every credential and tool on this machine, with a plain-English fix for each problem."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+
+import requests
+
+from .config import settings
+
+
+@dataclass
+class Check:
+    name: str
+    status: str  # ok | warn | fail
+    message: str
+
+
+def check_claude() -> Check:
+    name = "Claude API key"
+    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+        return Check(name, "fail", "Missing: put ANTHROPIC_API_KEY=sk-ant-... in .env, then restart.")
+    import anthropic
+
+    try:
+        anthropic.Anthropic(max_retries=0, timeout=20).models.retrieve(settings.claude_model)  # free call
+        return Check(name, "ok", f"Works. Model {settings.claude_model} is available to this key.")
+    except anthropic.AuthenticationError:
+        return Check(name, "fail", "Key rejected. Copy it again from platform.claude.com → API Keys (starts with sk-ant-).")
+    except anthropic.PermissionDeniedError:
+        return Check(name, "fail", "Key has no access. Check billing / credits at platform.claude.com.")
+    except anthropic.NotFoundError:
+        return Check(name, "fail", f"Model {settings.claude_model} not available to this key. Set CM_CLAUDE_MODEL in .env.")
+    except anthropic.APIConnectionError:
+        return Check(name, "fail", "Could not reach api.anthropic.com. Check your internet / firewall.")
+    except Exception as e:
+        return Check(name, "fail", f"{type(e).__name__}: {e}")
+
+
+def check_youtube_key() -> Check:
+    name = "YouTube Data API key"
+    if not settings.youtube_api_key:
+        return Check(name, "warn", "Not set (optional): live status and viewer counts need YOUTUBE_API_KEY in .env.")
+    try:
+        r = requests.get("https://www.googleapis.com/youtube/v3/videos",
+                         params={"part": "id", "id": "jNQXAC9IVRw", "key": settings.youtube_api_key}, timeout=20)
+    except requests.RequestException as e:
+        return Check(name, "fail", f"Could not reach Google: {e}")
+    if r.ok:
+        return Check(name, "ok", "Works.")
+    msg = r.json().get("error", {}).get("message", r.text[:200]) if r.headers.get("content-type", "").startswith("application/json") else r.text[:200]
+    if "has not been used" in msg or "is disabled" in msg:
+        return Check(name, "fail", "Key is fine but the API is switched off: open console.cloud.google.com/apis/library/youtube.googleapis.com, pick the clipmachine project, click Enable, wait 2 minutes.")
+    if "not valid" in msg.lower():
+        return Check(name, "fail", "Key not valid: copy it again from Google Cloud → APIs & Services → Credentials → Show key.")
+    return Check(name, "fail", msg)
+
+
+def check_twitch() -> Check:
+    name = "Twitch app credentials"
+    if not (settings.twitch_client_id and settings.twitch_client_secret):
+        return Check(name, "warn", "Not set (optional): Twitch VODs and viewer-made clips need TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env.")
+    try:
+        r = requests.post("https://id.twitch.tv/oauth2/token", timeout=20, params={
+            "client_id": settings.twitch_client_id, "client_secret": settings.twitch_client_secret,
+            "grant_type": "client_credentials"})
+    except requests.RequestException as e:
+        return Check(name, "fail", f"Could not reach Twitch: {e}")
+    if r.ok:
+        return Check(name, "ok", "Works.")
+    return Check(name, "fail", "Twitch rejected the ID/secret. On dev.twitch.tv → your app → Manage, check the Client ID; "
+                               "if unsure, click New Secret and paste the new one into .env.")
+
+
+def check_google_oauth() -> Check:
+    from .publish.youtube import client_config, find_client_file
+
+    name = "Google login for YouTube uploads"
+    try:
+        cfg = client_config()
+    except (ValueError, OSError) as e:
+        return Check(name, "fail", f"client_secret file unreadable: {e}")
+    if cfg is None:
+        return Check(name, "warn", "Not set (optional): put GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env for one-click YouTube uploads.")
+    redirect = settings.base_url.rstrip("/") + "/oauth/google/callback"
+    src = ".env" if settings.google_client_id else f"file {find_client_file().name}"
+    return Check(name, "ok", f"Found (from {src}). Next: add a YouTube account with publisher 'YouTube Data API' and click "
+                             f"Connect. The redirect URI in Google must be exactly {redirect}")
+
+
+def check_tools() -> list[Check]:
+    out = []
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        out.append(Check("ffmpeg", "fail", "Not found. Windows: winget install Gyan.FFmpeg, then reopen the window."))
+    else:
+        filters = subprocess.run([ff, "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        out.append(Check("ffmpeg", "ok" if " ass " in filters else "fail",
+                         "Works, captions supported." if " ass " in filters else "This ffmpeg can't burn captions (no libass). Install the Gyan.FFmpeg build."))
+    try:
+        import faster_whisper  # noqa: F401
+
+        out.append(Check("Speech-to-text (faster-whisper)", "ok", "Installed. The first use downloads a ~500 MB model once."))
+    except ImportError:
+        out.append(Check("Speech-to-text (faster-whisper)", "warn", "Not installed: live clips get no captions/AI trim. Run setup.bat again."))
+    return out
+
+
+def run_all() -> list[Check]:
+    return [check_claude(), check_youtube_key(), check_twitch(), check_google_oauth(), *check_tools()]

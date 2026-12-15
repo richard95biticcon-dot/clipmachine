@@ -51,9 +51,10 @@
   <ul class="checks">
     <li class="{{ 'ok' if settings.youtube_api_key else 'warn' }}">YouTube Data API key {{ '✓' if settings.youtube_api_key else '- RSS discovery still works; live status/viewers need YOUTUBE_API_KEY' }}</li>
     <li class="{{ 'ok' if settings.twitch_client_id else 'warn' }}">Twitch app credentials {{ '✓' if settings.twitch_client_id else '- set TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET' }}</li>
-    <li class="{{ 'ok' if settings.google_client_secrets.exists() else 'warn' }}">Google OAuth client for YouTube uploads {{ '✓' if settings.google_client_secrets.exists() else '- add client_secret.json' }}</li>
+    <li class="{{ 'ok' if google_ready else 'warn' }}">Google OAuth client for YouTube uploads {{ '✓' if google_ready else '- set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET in .env (or drop client_secret*.json in the app folder)' }}</li>
     <li>Clip-picker model: <code>{{ settings.claude_model }}</code> (effort {{ settings.claude_effort }})</li>
   </ul>
+  <form method="get" action="/setup/check" style="margin-top:10px"><button>🔎 Test my keys</button></form>
 </section>
 
 <section class="card">

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Key check · Clip Machine{% endblock %}
+{% block body %}
+<p class="small"><a href="/">← Dashboard</a></p>
+<h1>Key & tool check</h1>
+<p class="muted small">Tested live from this computer just now. Changed .env? Stop the app (Ctrl+C) and start it again, then re-run this check.</p>
+<section class="card">
+  <table>
+    {% for c in checks %}
+    <tr>
+      <td style="width:28px">{{ {'ok': '✅', 'warn': '🟡', 'fail': '❌'}[c.status] }}</td>
+      <td style="width:260px"><b>{{ c.name }}</b></td>
+      <td class="{{ 'err' if c.status == 'fail' else ('muted' if c.status == 'warn' else '') }}">{{ c.message }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</section>
+<form method="get" action="/setup/check"><button>↻ Run again</button></form>
+{% endblock %}
