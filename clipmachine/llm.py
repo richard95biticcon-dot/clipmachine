@@ -7,6 +7,7 @@ from typing import Any, Optional
 import anthropic
 
 from .config import settings
+from .errors import LLMError
 
 # Models that accept the server-side refusal fallback parameter.
 FALLBACK_MODELS = ("claude-opus-5", "claude-fable-5", "claude-sonnet-5-5", "claude-mythos-5")
@@ -35,11 +36,11 @@ def structured_call(system: str, user: str, schema: dict[str, Any], client: Opti
     }
     if resp.stop_reason == "refusal":
         cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
-        raise RuntimeError(f"Model declined this request (category: {cat})")
+        raise LLMError(f"Model declined this request (category: {cat})", usage)
     if resp.stop_reason == "max_tokens":
-        raise RuntimeError("The model ran out of output tokens; try a shorter video or fewer slides")
+        raise LLMError("The model ran out of output tokens; try a shorter video or fewer slides", usage)
     text = next((b.text for b in resp.content if b.type == "text"), "")
     try:
         return json.loads(text), usage
     except json.JSONDecodeError as e:
-        raise RuntimeError(f"Model returned invalid JSON: {e}") from e
+        raise LLMError(f"Model returned invalid JSON: {e}", usage) from e

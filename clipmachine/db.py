@@ -313,11 +313,17 @@ def session() -> Session:
     return Session(engine(), expire_on_commit=False)
 
 
-def enqueue(kind: str, ref_id: int = 0, run_after: datetime | None = None, priority: int = 0) -> Job:
-    """Add a job unless an identical one is already pending/running."""
+def enqueue(kind: str, ref_id: int = 0, run_after: datetime | None = None, priority: int = 0,
+            requeue: bool = False) -> Job:
+    """Add a job unless an identical one is already waiting.
+
+    By default a *running* identical job also counts (double clicks don't double the work). requeue=True is for a
+    job re-scheduling itself, or an edit made while a render runs: a new job is added to run after the current one.
+    """
+    statuses = ("pending",) if requeue else ("pending", "running")
     with session() as s:
         existing = s.exec(
-            select(Job).where(Job.kind == kind, Job.ref_id == ref_id, Job.status.in_(("pending", "running")))
+            select(Job).where(Job.kind == kind, Job.ref_id == ref_id, Job.status.in_(statuses))
         ).first()
         if existing:
             return existing

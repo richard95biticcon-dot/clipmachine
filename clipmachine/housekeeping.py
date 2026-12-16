@@ -99,9 +99,17 @@ def cleanup(days: float | None = None) -> int:
             freed += _remove(f)
     for c in clips:
         if c.id in finished and c.render_path:
-            for f in (Path(c.render_path), Path(c.render_path).with_suffix(".jpg"), Path(c.render_path).with_suffix(".ass")):
-                if f.exists() and _old(f, cutoff):
-                    freed += _remove(f)
+            video = Path(c.render_path)
+            if video.exists() and _old(video, cutoff):
+                for f in (video, video.with_suffix(".jpg"), video.with_suffix(".ass")):
+                    if f.exists():
+                        freed += _remove(f)
+                with session() as s:  # the video is gone: don't offer it in the queue any more
+                    row = s.get(Clip, c.id)
+                    if row and row.status == "rendered":
+                        row.status, row.render_path = "archived", ""
+                        s.add(row)
+                        s.commit()
     if settings.exports_dir.exists():
         for f in settings.exports_dir.rglob("*"):
             if f.is_file() and _old(f, cutoff):

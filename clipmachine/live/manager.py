@@ -108,6 +108,8 @@ class LiveManager:
             lambda url, d: Recorder(url, d, segment_time=segment_time, buffer_seconds=buffer_seconds))
         self.chat_enabled = chat_enabled
         self.sessions: dict[int, LiveSession] = {}
+        self._sessions_lock = threading.RLock()
+        self._misses: dict[int, int] = {}  # source id -> live checks in a row that didn't see the stream
         self._last_check = 0.0
         self._checking = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4)
@@ -133,10 +135,17 @@ class LiveManager:
                     continue
                 src = self._upsert_live_source(c, info)
                 live_ids.add(src.id)
-                if src.id not in self.sessions and len(self.sessions) < self.max_streams:
-                    self.start_session(src, c)
+                self._misses.pop(src.id, None)
+                with self._sessions_lock:
+                    if src.id not in self.sessions and len(self.sessions) < self.max_streams:
+                        self.start_session(src, c)
             for sid in list(self.sessions):
-                if sid not in live_ids:
+                if sid in live_ids:
+                    continue
+                # One failed check (rate limit, network blip) must not end a recording mid-stream.
+                self._misses[sid] = self._misses.get(sid, 0) + 1
+                if self._misses[sid] >= 3:
+                    self._misses.pop(sid, None)
                     self.end_session(sid, "stream ended")
         finally:
             self._last_check = time.time()
@@ -169,7 +178,8 @@ class LiveManager:
         return sess
 
     def end_session(self, source_id: int, reason: str) -> None:
-        sess = self.sessions.pop(source_id, None)
+        with self._sessions_lock:
+            sess = self.sessions.pop(source_id, None)
         if not sess:
             return
         sess.stop.set()
@@ -277,12 +287,15 @@ class LiveManager:
             self._pool.submit(self.refresh_live)
         for sid, sess in list(self.sessions.items()):
             if not sess.recorder.alive():
-                sess.failures += 1
-                if sess.failures > 3:
-                    self.end_session(sid, "recorder keeps failing")
-                    continue
-                log.warning("live: recorder for %s died, restarting (%s)", sess.creator.name, sess.failures)
-                sess.recorder.start()
+                with self._sessions_lock:
+                    if sid not in self.sessions or sess.stop.is_set():
+                        continue  # ended by the live check meanwhile: don't resurrect it
+                    sess.failures += 1
+                    if sess.failures > 3:
+                        self.end_session(sid, "recorder keeps failing")
+                        continue
+                    log.warning("live: recorder for %s died, restarting (%s)", sess.creator.name, sess.failures)
+                    sess.recorder.start()
                 continue
             try:
                 self._detect(sess, now)
@@ -295,7 +308,7 @@ class LiveManager:
     def write_status(self) -> None:
         now = time.time()
         rows = []
-        for sid, sess in self.sessions.items():
+        for sid, sess in list(self.sessions.items()):
             with sess.lock:
                 rate, normal = sess.chat_det.stats(now)
             rows.append({

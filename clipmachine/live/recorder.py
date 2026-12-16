@@ -12,13 +12,14 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime
+import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 log = logging.getLogger(__name__)
 
-SEG_PATTERN = "seg_%Y%m%dT%H%M%S.ts"  # local time; parsed back with the same rule
+SEG_PATTERN = "seg_%Y%m%dT%H%M%S.ts"  # written in UTC (TZ=UTC0 for ffmpeg): no clashes when clocks change
 
 
 @dataclass
@@ -29,10 +30,19 @@ class Segment:
 
 
 def _seg_start(path: Path) -> Optional[float]:
+    """Segment start (unix time) from its name. ffmpeg is asked to write UTC names; if this platform's ffmpeg ignored
+    that and wrote local time, pick whichever reading matches the file's modification time."""
     try:
-        return datetime.strptime(path.stem, "seg_%Y%m%dT%H%M%S").timestamp()  # naive = local time
+        naive = datetime.strptime(path.stem, "seg_%Y%m%dT%H%M%S")
     except ValueError:
         return None
+    as_utc = naive.replace(tzinfo=timezone.utc).timestamp()
+    as_local = naive.timestamp()
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return as_utc
+    return min((as_utc, as_local), key=lambda t: abs(mtime - t))
 
 
 class Recorder:
@@ -60,7 +70,7 @@ class Recorder:
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-map", "0:v:0?", "-map", "0:a:0?",
              "-c", "copy", "-f", "segment", "-segment_time", str(self.segment_time), "-segment_format", "mpegts",
              "-strftime", "1", str(self.out_dir / SEG_PATTERN)],
-            stdin=self._producer.stdout, stderr=log_file,
+            stdin=self._producer.stdout, stderr=log_file, env={**os.environ, "TZ": "UTC0"},
         )
         assert self._producer.stdout is not None
         self._producer.stdout.close()  # segmenter owns the pipe now

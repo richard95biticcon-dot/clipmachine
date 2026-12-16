@@ -18,6 +18,7 @@ from sqlalchemy import update
 from sqlmodel import select
 
 from .db import Carousel, Clip, Job, Niche, Post, Source, enqueue, session, utcnow
+from .errors import NonRetryable
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
@@ -79,11 +80,13 @@ def _mark_failed(job: Job, err: str) -> None:
             s.commit()
 
 
-def claim_next(min_priority: int | None = None) -> Job | None:
+def claim_next(min_priority: int | None = None, kinds: tuple[str, ...] | None = None) -> Job | None:
     with _claim_lock, session() as s:
         q = select(Job).where(Job.status == "pending", Job.run_after <= utcnow())
         if min_priority is not None:
             q = q.where(Job.priority >= min_priority)
+        if kinds:
+            q = q.where(Job.kind.in_(kinds))
         job = s.exec(q.order_by(Job.priority.desc(), Job.id)).first()
         if job is None:
             return None
@@ -99,15 +102,15 @@ def claim_next(min_priority: int | None = None) -> Job | None:
         return job
 
 
-def run_one(min_priority: int | None = None) -> bool:
-    job = claim_next(min_priority)
+def run_one(min_priority: int | None = None, kinds: tuple[str, ...] | None = None) -> bool:
+    job = claim_next(min_priority, kinds)
     if job is None:
         return False
     log.info("job %s %s(%s) attempt %s", job.id, job.kind, job.ref_id, job.attempts)
     try:
         result = _run(job)
         job.status, job.error = "done", result[:2000]
-    except PermissionError as e:  # not retryable
+    except (PermissionError, NonRetryable) as e:  # not retryable
         job.status, job.error = "failed", str(e)
         _mark_failed(job, str(e))
     except Exception as e:
@@ -127,12 +130,23 @@ def run_one(min_priority: int | None = None) -> bool:
 
 
 def recover_stuck() -> None:
-    """After a crash/restart, put interrupted jobs back in the queue."""
+    """After a crash/restart, put interrupted jobs back in the queue, unless they keep killing the app."""
     with session() as s:
-        for job in s.exec(select(Job).where(Job.status == "running")).all():
-            job.status = "pending"
+        jobs = s.exec(select(Job).where(Job.status == "running")).all()
+        retired = []
+        for job in jobs:
+            if job.attempts >= MAX_ATTEMPTS:
+                job.status = "failed"
+                job.error = (f"Stopped after {job.attempts} tries: the app closed or crashed while running this job each "
+                             "time (often speech-to-text running out of memory on a very long video). Try a smaller "
+                             "speech-to-text model in Settings, then Retry.")
+                retired.append(job)
+            else:
+                job.status = "pending"
             s.add(job)
         s.commit()
+    for job in retired:
+        _mark_failed(job, job.error)
 
 
 _last_autopilot = [0.0]
@@ -184,7 +198,8 @@ def schedule_discovery() -> None:
         enqueue("discover", nid)
 
 
-def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane: bool = False, lead: bool = True) -> None:
+def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane: bool = False, lead: bool = True,
+         kinds: tuple[str, ...] | None = None) -> None:
     stop = stop or threading.Event()
     if not fast_lane and lead:
         recover_stuck()
@@ -194,7 +209,7 @@ def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane
                 schedule_discovery()
                 run_autopilot()
                 run_periodic()
-            if not run_one(LIVE_PRIORITY if fast_lane else None):
+            if not run_one(LIVE_PRIORITY if fast_lane else None, kinds):
                 stop.wait(1.0 if fast_lane else idle_sleep)
         except Exception:  # never let the loop die
             log.exception("worker loop error")
@@ -208,6 +223,9 @@ def start_background() -> threading.Event:
     for i in range(lanes):
         threading.Thread(target=loop, args=(stop,), kwargs={"lead": i == 0}, name=f"clipmachine-worker{i}", daemon=True).start()
     threading.Thread(target=loop, args=(stop,), kwargs={"fast_lane": True}, name="clipmachine-fastlane", daemon=True).start()
+    # Posts go out on time even while long analyses keep the general lanes busy.
+    threading.Thread(target=loop, args=(stop,), kwargs={"lead": False, "kinds": ("publish_post",)},
+                     name="clipmachine-publisher", daemon=True).start()
     return stop
 
 

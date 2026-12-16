@@ -50,6 +50,24 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Clip Machine", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def same_site_only(request: Request, call_next):
+    """Refuse form posts coming from other websites (they could spend credits or publish while this app is open)."""
+    if request.method == "POST":
+        from urllib.parse import urlparse
+
+        origin = request.headers.get("origin") or request.headers.get("referer") or ""
+        if origin and origin != "null":
+            host = urlparse(origin).hostname or ""
+            allowed = {"localhost", "127.0.0.1", "::1", urlparse(settings.base_url).hostname or "",
+                       (request.url.hostname or "")}
+            if host not in allowed:
+                from fastapi.responses import PlainTextResponse
+
+                return PlainTextResponse("Blocked: this request came from another website.", status_code=403)
+    return await call_next(request)
 settings.ensure_dirs()
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 # Only rendered clips and export packages are served, never tokens or the DB.
@@ -511,10 +529,28 @@ def connect_account(account_id: int):
 
 
 @app.get("/oauth/google/callback")
-def google_callback(request: Request, state: str = ""):
+def google_callback(request: Request, state: str = "", error: str = ""):
     from ..publish.youtube import finish_auth
 
-    account_id, token_path, title, channel_id, avatar = finish_auth(state, str(request.url))
+    def drop_placeholder() -> None:
+        try:
+            aid = int(state.removeprefix("acct"))
+        except ValueError:
+            return
+        with session() as s:
+            a = s.get(Account, aid)
+            if a is not None and not a.token_file:
+                s.delete(a)
+                s.commit()
+
+    if error:
+        drop_placeholder()
+        return RedirectResponse(f"/connections?err=Google+sign-in+cancelled+({error})", status_code=303)
+    try:
+        account_id, token_path, title, channel_id, avatar = finish_auth(state, str(request.url))
+    except Exception as e:
+        drop_placeholder()
+        return RedirectResponse(f"/connections?err=Google+sign-in+failed:+{str(e)[:150]}", status_code=303)
     with session() as s:
         a = s.get(Account, account_id)
         a.token_file = str(token_path)
@@ -544,7 +580,9 @@ def live_search(request: Request, niche_id: int):
 @app.post("/niches/{niche_id}/sources")
 async def add_source(request: Request, niche_id: int):
     f = await _form(request)
-    url = f.get("url", "")
+    from ..pipeline import clean_input
+
+    url = clean_input(f.get("url", ""))
     if not url:
         raise HTTPException(400, "url required")
     platform = next((p for p in ("youtube", "twitch", "kick") if p in url or (p == "youtube" and "youtu.be" in url)), "other")
@@ -887,7 +925,7 @@ def _restamp_carousel(carousel_id: int, all_images: bool = True) -> None:
                 sl.status = "pending"
                 s.add(sl)
         s.commit()
-    enqueue("render_carousel", carousel_id)
+    enqueue("render_carousel", carousel_id, requeue=True)
 
 
 def _renumber(s, carousel_id: int) -> None:
@@ -969,7 +1007,7 @@ async def update_carousel(request: Request, cid: int):
                 sl.status = "pending"
                 s.add(sl)
             s.commit()
-        enqueue("render_carousel", cid)
+        enqueue("render_carousel", cid, requeue=True)
     elif action == "export":
         from ..carousel import export_carousel
 
@@ -1023,7 +1061,7 @@ async def update_slide(request: Request, sid: int):
         sl.status, sl.error = "pending", ""
         s.add(sl)
         s.commit()
-    enqueue("render_carousel", cid)
+    enqueue("render_carousel", cid, requeue=True)
     return RedirectResponse(f"/carousels/{cid}#slide{sid}", status_code=303)
 
 

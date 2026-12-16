@@ -25,13 +25,36 @@ LIVE_RECHECK = timedelta(minutes=20)
 LIVE_PRIORITY = 10
 
 
+def is_channel_link(src: Source) -> bool:
+    """twitch.tv/<name> or kick.com/<name>: a channel, not a recording we can analyze."""
+    if src.platform not in ("twitch", "kick") or is_local(src.url):
+        return False
+    return not re.search(r"/(videos?|clip|clips)/|clips\.twitch\.tv", src.url)
+
+
 def is_local(url: str) -> bool:
     """A file on this machine: file:// URLs, /unix/paths, C:\\windows\\paths and \\\\server\\shares."""
+    url = clean_input(url)
     return url.startswith(("file://", "/", "\\\\")) or bool(re.match(r"^[A-Za-z]:[\\/]", url))
 
 
+def clean_input(url: str) -> str:
+    """Trim whitespace and the quotes Windows' 'Copy as path' adds."""
+    return (url or "").strip().strip('"').strip("'").strip()
+
+
 def local_path(url: str) -> Path:
-    return Path(url.removeprefix("file://"))
+    url = clean_input(url)
+    if url.startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        from urllib.request import url2pathname
+
+        p = urlparse(url)
+        path = url2pathname(unquote(p.path)) if os.name == "nt" else unquote(p.path)
+        if os.name == "nt" and p.netloc:  # file://server/share/...
+            path = f"\\\\{p.netloc}{path}"
+        return Path(path)
+    return Path(url)
 
 
 def work_dir(source_id: int) -> Path:
@@ -102,7 +125,12 @@ def prepare_source(src: Source, status_after: str = "analyzing") -> Prepared:
             src.error = (f"No captions from {src.platform}: transcribing the audio on this computer "
                          f"(about {minutes}-{minutes * 2} min for this video; free, no AI cost).")
             _save(src)
-            audio = download_audio(src.url, wd)
+            try:
+                audio = download_audio(src.url, wd)
+            except Exception:
+                src.status, src.error = status_after, ""
+                _save(src)
+                raise
             loud = energy_peaks(audio_energy(audio), top=max(10, int(src.duration / 600)))
             fast_after = float(os.environ.get("CM_FAST_MODE_MINUTES", "75") or 0) * 60
             if fast_after and src.duration > fast_after:
@@ -113,12 +141,22 @@ def prepare_source(src: Source, status_after: str = "analyzing") -> Prepared:
                              f"({int(covered / 60)} of {int(src.duration / 60)} min: loud moments, most-replayed, viewer clips). "
                              "Set CM_FAST_MODE_MINUTES=0 in Settings to always transcribe everything.")
                 _save(src)
-                words = transcribe_regions(audio, regions, wd)
+                try:
+                    words = transcribe_regions(audio, regions, wd)
+                except Exception:
+                    src.status, src.error = status_after, ""
+                    _save(src)
+                    raise
                 meta = src.meta
                 meta["fast_mode"] = [[round(a, 1), round(b, 1)] for a, b in regions]
                 src.meta_json = json.dumps(meta)
             else:
-                words = whisper_transcribe(audio, settings.whisper_model, settings.whisper_device)
+                try:
+                    words = whisper_transcribe(audio, settings.whisper_model, settings.whisper_device)
+                except Exception:
+                    src.status, src.error = status_after, ""
+                    _save(src)
+                    raise
             peaks += loud
             src.status, src.error = status_after, ""
             _save(src)
@@ -201,12 +239,19 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
     _save(src)
     if src.kind == "capture":
         return analyze_capture(src, niche, creator, picker)
+    if is_channel_link(src):
+        from .errors import NonRetryable
+
+        src.status, src.error = "skipped", ""
+        _save(src)
+        raise NonRetryable("This is a live channel link, not a video: turn on 🔴 live clipping for this creator to clip "
+                           "the stream as it happens; the full recording shows up in the feed after the stream ends.")
 
     prep = prepare_source(src)
     if prep.live:
         src.status, src.kind = "live_wait", "live"
         _save(src)
-        enqueue("analyze_source", src.id, run_after=utcnow() + LIVE_RECHECK)
+        enqueue("analyze_source", src.id, run_after=utcnow() + LIVE_RECHECK, requeue=True)
         log.info("source %s is still live; re-checking in %s", src.id, LIVE_RECHECK)
         return 0
     words, heatmap, peaks = prep.words, prep.heatmap, prep.peaks
@@ -369,14 +414,20 @@ def render_clip(clip_id: int) -> Path:
 # --- 3. Publish -----------------------------------------------------------------
 
 
-def posted_last_24h(account_id: int) -> int:
+def posted_today(account_id: int) -> int:
+    """Posts already published on this account today (this computer's local day), the same rule the scheduler uses."""
+    from datetime import datetime, timezone
+
+    start = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     with session() as s:
         return s.exec(
             select(func.count()).select_from(Post).where(
-                Post.account_id == account_id, Post.status.in_(("posted", "exported")),
-                Post.posted_at >= utcnow() - timedelta(hours=24),
+                Post.account_id == account_id, Post.status.in_(("posted", "exported")), Post.posted_at >= start,
             )
         ).one()
+
+
+posted_last_24h = posted_today  # old name
 
 
 def publish_post(post_id: int) -> str:
@@ -387,6 +438,13 @@ def publish_post(post_id: int) -> str:
         account = s.get(Account, post.account_id)
     if account is None:
         raise PermissionError("The account for this post was removed.")
+    if post.status == "publishing":
+        # A previous attempt got as far as uploading and then died (crash, network). It may already be live:
+        # never repeat it automatically, that could post the same video twice.
+        from .errors import NonRetryable
+
+        raise NonRetryable(f"Publishing was interrupted: check {account.platform} {account.handle} first. "
+                           "If the post isn't there, click Retry on the Posts page.")
     if not ready(account):
         raise PermissionError(f"{account.platform} {account.handle} isn't connected: open Connections and connect it, then Retry.")
     if post.carousel_id:
@@ -413,7 +471,7 @@ def publish_post(post_id: int) -> str:
     description = "\n\n".join(x for x in (clip.caption_text, clip.context_note, credit) if x)
     post.status = "publishing"
     _save(post)
-    result = get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags)
+    result = _guarded(post, lambda: get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags))
     post.status, post.external_url, post.error = result.status, result.external_url, ""
     post.external_id = result.external_id
     post.posted_at = utcnow()
@@ -421,13 +479,34 @@ def publish_post(post_id: int) -> str:
     return result.status
 
 
+def _guarded(post: Post, publish):
+    """Run a publisher once. On failure keep the real error and stop: an upload may have gone through, so a blind
+    automatic retry could post the same thing twice. Retry is one click on the Posts page."""
+    from .errors import NonRetryable
+
+    try:
+        return publish()
+    except PermissionError:
+        raise
+    except Exception as e:
+        msg = f"{type(e).__name__}: {e}"[-600:]
+        raise NonRetryable(f"{msg}. Check the page: if it isn't posted, click Retry.") from e
+
+
 def _defer_if_capped(post: Post, account: Account) -> bool:
-    if posted_last_24h(account.id) < account.daily_cap:
+    """Over today's limit: move the post to this page's next free slot (tomorrow or later), don't drop it."""
+    from datetime import datetime, timezone
+
+    from .schedule import local_label, next_slot
+
+    if posted_today(account.id) < account.daily_cap:
         return False
-    enqueue("publish_post", post.id, run_after=utcnow() + timedelta(hours=1))
-    post.status = "queued"
-    post.error = f"daily cap {account.daily_cap} reached; retrying in 1h"
+    tomorrow = (datetime.now().astimezone() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    when = next_slot(account.id, account.daily_cap, after=tomorrow.astimezone(timezone.utc))
+    post.status, post.scheduled_at = "queued", when
+    post.error = f"Daily limit of {account.daily_cap} reached: moved to {local_label(when)}"
     _save(post)
+    enqueue("publish_post", post.id, run_after=when, requeue=True)
     return True
 
 
@@ -453,7 +532,7 @@ def _publish_carousel_post(post: Post, account: Account) -> str:
     _save(post)
     publisher = get_publisher(account.publisher)
     if hasattr(publisher, "publish_carousel"):
-        result = publisher.publish_carousel(car, [Path(sl.render_path) for sl in slides], account, caption)
+        result = _guarded(post, lambda: publisher.publish_carousel(car, [Path(sl.render_path) for sl in slides], account, caption))
         post.status, post.external_url, post.external_id = result.status, result.external_url, result.external_id
     else:  # download & post: the ZIP is the package
         post.status, post.external_url = "exported", ""

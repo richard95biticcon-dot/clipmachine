@@ -161,6 +161,9 @@ def plan_carousel(carousel_id: int, call: Optional[Callable[[str, str], tuple[di
     usage: dict = {}
     try:
         plan, usage = call(SYSTEM_PROMPT, _user_prompt(src, words, niche, creator))
+    except Exception as e:
+        usage = getattr(e, "usage", {}) or usage
+        raise
     finally:
         costs.record("carousel", src.id, usage or {})
 
@@ -450,6 +453,12 @@ def render_carousel(carousel_id: int, force: bool = False) -> int:
                 frame = _frame(src, sl.start, cache)
                 path = compose_slide(sl.kind, frame, sl.headline, sl.body, idx, total, car.handle, credit, car.accent,
                                      out_dir / f"slide_{sl.id}.jpg")
+            with session() as s:  # edited while we were rendering? leave it pending for the next pass
+                row = s.get(CarouselSlide, sl.id)
+                changed = row is None or (row.kind, row.start, row.end, row.headline, row.body) != (
+                    sl.kind, sl.start, sl.end, sl.headline, sl.body)
+            if changed:
+                continue
             _set_slide(sl.id, status="rendered", render_path=str(path), error="")
             done += 1
         except Exception as e:

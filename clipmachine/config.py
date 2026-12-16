@@ -80,7 +80,8 @@ class Settings:
 
     # Transcription fallback (only used when the platform has no captions)
     whisper_model: str = field(default_factory=lambda: _env("CM_WHISPER_MODEL", "small"))
-    whisper_device: str = field(default_factory=lambda: _env("CM_WHISPER_DEVICE", "auto"))
+    # Windows: "auto" can crash the whole app when CUDA is half-installed (missing cuDNN), so default to CPU there.
+    whisper_device: str = field(default_factory=lambda: _env("CM_WHISPER_DEVICE", "cpu" if sys.platform == "win32" else "auto"))
 
     # Rendering
     caption_font: str = field(default_factory=lambda: _env("CM_CAPTION_FONT", _DEFAULT_FONT))

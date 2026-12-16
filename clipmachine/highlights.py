@@ -124,11 +124,13 @@ class PickRequest:
 def _call_claude(client: anthropic.Anthropic, system: str, user: str) -> _Response:
     from .llm import structured_call
 
+    from .errors import LLMError
+
     data, usage = structured_call(system, user, CLIP_SCHEMA, client=client)
     try:
         out = _Response.model_validate(data)
     except ValidationError as e:
-        raise RuntimeError(f"Clip picker returned invalid JSON: {e}") from e
+        raise LLMError(f"Clip picker returned invalid JSON: {e}", usage) from e
     out._usage = usage
     return out
 
@@ -232,11 +234,24 @@ def pick_clips(
     def run_full(win: tuple[float, float]) -> _Response:
         return call(client, SYSTEM_PROMPT, _build_user_prompt(req, *win, per_window))
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        responses = list(pool.map(run_full, windows))
-    for r in responses:
-        for k, v in getattr(r, "_usage", {}).items():
+    def add_usage(u: dict) -> None:
+        for k, v in (u or {}).items():
             req.usage[k] = req.usage.get(k, 0) + v
+
+    responses, errors = [], []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for fut in [pool.submit(run_full, w) for w in windows]:
+            try:
+                r = fut.result()
+                add_usage(getattr(r, "_usage", {}))
+                responses.append(r)
+            except Exception as e:  # keep the windows that worked; their cost still counts
+                add_usage(getattr(e, "usage", {}))
+                errors.append(e)
+    if errors and not responses:
+        raise errors[0]
+    if errors:
+        log.warning("%d of %d transcript windows failed (%s); keeping the rest", len(errors), len(windows), errors[0])
     results = [r.clips for r in responses]
 
     cands: list[Candidate] = []

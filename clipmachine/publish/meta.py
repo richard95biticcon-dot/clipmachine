@@ -152,9 +152,9 @@ def _wait_container(container_id: str, token: str, sleep: Callable[[float], None
 def _publish_container(account: Account, container_id: str) -> tuple[str, str]:
     media = graph("POST", f"{account.external_id}/media_publish", account.access_token, creation_id=container_id)
     media_id = media["id"]
-    try:
+    try:  # the post is already live here: nothing below may fail the job (a retry would post it twice)
         link = graph("GET", media_id, account.access_token, fields="permalink").get("permalink", "")
-    except MetaError:
+    except Exception:
         link = ""
     return media_id, link
 
