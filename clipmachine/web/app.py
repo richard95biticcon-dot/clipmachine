@@ -178,7 +178,32 @@ def dashboard(request: Request):
         google_ready = False
     return templates.TemplateResponse(request, "dashboard.html", {"niches": niches, "stats": stats, "jobs": jobs,
                                                                   "settings": settings, "google_ready": google_ready,
-                                                                  "spend": costs.summary(), **_results_context()})
+                                                                  "spend": costs.summary(), "checklist": _checklist(),
+                                                                  **_results_context()})
+
+
+def _checklist() -> list[dict]:
+    """First-run steps, computed from what exists. Hidden once everything is done."""
+    from ..publish import ready
+
+    with session() as s:
+        niches = s.exec(select(Niche)).all()
+        creators = s.exec(select(Creator)).all()
+        accounts = s.exec(select(Account)).all()
+        analyzed = s.exec(select(Source).where(Source.status == "ready")).first()
+        posted = s.exec(select(Post).where(Post.status.in_(("posted", "exported")))).first()
+    first_niche = f"/niches/{niches[0].id}" if niches else "/"
+    return [
+        {"done": bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")),
+         "text": "Add your Claude API key", "href": "/settings"},
+        {"done": bool(niches), "text": "Create a niche (use a preset)", "href": "#new-niche"},
+        {"done": any(c.rights in RIGHTS for c in creators),
+         "text": "Add a creator you're allowed to clip (campaign / permission / own)", "href": first_niche},
+        {"done": any(ready(a) for a in accounts), "text": "Connect a page (YouTube, Instagram, Facebook or TikTok)",
+         "href": "/connections"},
+        {"done": bool(analyzed), "text": "Analyze a video and approve a clip", "href": first_niche},
+        {"done": bool(posted), "text": "Publish your first clip", "href": "/queue"},
+    ]
 
 
 def _results_context() -> dict:

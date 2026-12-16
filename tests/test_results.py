@@ -132,3 +132,10 @@ def test_cleanup_removes_old_work_files_only(sample_video):
 
 
 __all__ = ["Path", "select"]
+
+
+def test_getting_started_checklist(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with TestClient(app) as client:
+        page = client.get("/").text
+    assert "Getting started" in page and "Add your Claude API key" in page and "next" in page

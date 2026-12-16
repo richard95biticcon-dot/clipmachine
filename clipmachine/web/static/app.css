@@ -80,3 +80,4 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .banner { padding: 10px 14px; } .err-b { border-color: #6d1d20; color: #ffb3b3; } .ok-b { border-color: #1f6b44; color: #8be3b3; }
 .conn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
 code { word-break: break-all; } .autopilot.on { border-color: #1f6b44; }
+.checklist { margin: 6px 0 0; padding-left: 4px; list-style: none; display: flex; flex-direction: column; gap: 6px; }

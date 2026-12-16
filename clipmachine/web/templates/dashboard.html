@@ -4,6 +4,18 @@
   <h1>Niches</h1>
 </section>
 
+{% set todo = checklist|rejectattr('done')|list %}
+{% if todo %}
+<section class="card hint">
+  <h3>🚀 Getting started: {{ checklist|length - todo|length }} of {{ checklist|length }} done</h3>
+  <ol class="checklist">
+    {% for step in checklist %}
+    <li class="{{ 'ok-t' if step.done else '' }}">{{ '✅' if step.done else '⬜' }}
+      {% if step.done %}{{ step.text }}{% else %}<a href="{{ step.href }}"><b>{{ step.text }}</b></a>{% if step == todo[0] %} <span class="pill">next</span>{% endif %}{% endif %}</li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}
 {% if not niches %}
 <div class="card hint">
   <b>Start here.</b> Create a niche from a preset, add the creators you're allowed to clip (campaigns, permission, or your own content),
@@ -27,7 +39,7 @@
   {% endfor %}
 </div>
 
-<details class="card" {% if not niches %}open{% endif %}>
+<details class="card" id="new-niche" {% if not niches %}open{% endif %}>
   <summary><b>+ New niche</b></summary>
   <form method="post" action="/niches" class="stack">
     <label>Start from preset
