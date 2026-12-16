@@ -47,6 +47,27 @@
 </details>
 
 <section class="card">
+  <div class="row between"><h3>📈 Results (last {{ results.days }} days)</h3>
+    <form method="post" action="/stats/refresh"><button class="sm ghost" title="Pull the latest views from YouTube and Instagram (free)">↻ Refresh views</button></form></div>
+  <div class="grid spend">
+    <div><div class="muted small">Posts</div><div class="big">{{ results.posts }}</div></div>
+    <div><div class="muted small">Views</div><div class="big">{{ results.views|compact }}</div></div>
+    <div><div class="muted small">Likes</div><div class="big">{{ results.likes|compact }}</div></div>
+    <div><div class="muted small">Est. campaign earnings</div><div class="big ok-t">${{ '%.2f'|format(results.earnings) }}</div>
+      <div class="muted small">views ÷ 1000 × each creator's rate, before fees</div></div>
+  </div>
+  {% if results.top %}
+  <table class="small">
+    {% for p in results.top %}{% set a = top_accounts.get(p.account_id) %}{% set c = top_clips.get(p.clip_id) %}
+    <tr><td>{{ p.views|compact }} views</td><td class="trunc">{{ c.title if c else ('carousel' if p.carousel_id else '') }}</td>
+      <td class="muted">{{ a.platform if a else '' }} {{ a.handle if a else '' }}</td>
+      <td>{% if p.external_url %}<a href="{{ p.external_url }}" target="_blank">open ↗</a>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted small">Views show up here once you post (YouTube and Instagram update automatically every 3 hours; type in views for other platforms on the Posts page).</p>{% endif %}
+</section>
+
+<section class="card">
   <h3>💵 AI spending (Claude: the only thing that costs money)</h3>
   <div class="grid spend">
     <div><div class="muted small">Today</div><div class="big">{{ spend.today|usd if spend.today else '$0.00' }}</div>
@@ -65,6 +86,11 @@
     <tr><td>Rendering clips, publishing, exports</td><td><span class="price free">free</span> (runs on your computer)</td></tr>
   </table>
   {% if not spend.budget %}<p class="muted small">Tip: add <code>CM_CLAUDE_BUDGET_USD=200</code> to .env to see what's left of your credits.</p>{% endif %}
+</section>
+
+<section class="card row between">
+  <div><h3>💾 Storage</h3><div class="small muted">{{ disk }} used by clips and downloads. Working files older than {{ keep_days|int }} days are deleted automatically every day (change in ⚙ Settings).</div></div>
+  <form method="post" action="/cleanup"><button class="ghost">🧹 Clean up now</button></form>
 </section>
 
 <section class="card">

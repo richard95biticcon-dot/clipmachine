@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Settings · Clip Machine{% endblock %}
+{% block body %}
+<h1>⚙ Settings</h1>
+<p class="muted small">Saved to the <code>.env</code> file in your clipmachine folder. Secrets are never shown again: leave a secret blank to keep it.</p>
+{% if saved is not none %}
+<div class="card banner {{ 'ok-b' if saved else '' }}">{% if saved %}✅ Saved {{ saved|join(', ') }}. <b>Restart to apply:</b> click the black window, press Ctrl+C, then double-click start.bat.{% else %}Nothing changed.{% endif %}</div>
+{% endif %}
+<form method="post" action="/settings">
+  {% for title, fields in sections %}
+  <section class="card">
+    <h3>{{ title }}</h3>
+    <div class="grid">
+      {% for f in fields %}{% set v = values.get(f.key, '') %}
+      <label title="{{ f.key }}">{{ f.label }}
+        {% if f.choices %}
+          <select name="{{ f.key }}">{% for c in f.choices %}<option value="{{ c }}" {% if c == v %}selected{% endif %}>{{ c or '(off)' }}</option>{% endfor %}
+            {% if v and v not in f.choices %}<option value="{{ v }}" selected>{{ v }}</option>{% endif %}</select>
+        {% elif f.secret %}
+          <input name="{{ f.key }}" type="password" autocomplete="off" placeholder="{{ masked(v) + ' (set: leave blank to keep)' if v else 'not set' }}">
+          {% if v %}<span class="inline small"><input type="checkbox" name="clear_{{ f.key }}"> remove</span>{% endif %}
+        {% else %}
+          <input name="{{ f.key }}" value="{{ v }}" {% if f.kind == 'number' %}inputmode="decimal"{% endif %} placeholder="{{ defaults.get(f.key, '') }}">
+        {% endif %}
+        {% if f.help %}<span class="muted small">{{ f.help }}</span>{% endif %}
+      </label>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+  <div class="row"><button>Save settings</button><a class="btn ghost" href="/setup/check">🔎 Test my keys</a></div>
+</form>
+{% endblock %}

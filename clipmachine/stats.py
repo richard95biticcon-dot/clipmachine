@@ -1,0 +1,134 @@
+"""Results: refresh views on published posts and estimate campaign earnings.
+
+- YouTube: public view/like counts via the Data API key (works for any YouTube link, also ones you posted by hand)
+- Instagram: `views` insight (+ like count) via the connected Page token (needs instagram_manage_insights)
+- Others: type views in on the Posts page
+Earnings estimate = views / 1000 x the creator's campaign rate (CPM) for campaign creators, before platform fees.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from datetime import timedelta
+
+import requests
+from sqlmodel import select
+
+from .config import settings
+from .db import Account, Carousel, Clip, Creator, Post, Source, session, utcnow
+
+log = logging.getLogger(__name__)
+_YT_ID = re.compile(r"(?:youtube\.com/(?:shorts/|watch\?v=|live/)|youtu\.be/)([\w-]{11})")
+
+
+def youtube_id(post: Post) -> str:
+    if post.external_id and len(post.external_id) == 11:
+        return post.external_id
+    m = _YT_ID.search(post.external_url or "")
+    return m.group(1) if m else ""
+
+
+def refresh_youtube(posts: list[Post]) -> int:
+    if not settings.youtube_api_key:
+        return 0
+    ids = {youtube_id(p): p for p in posts if youtube_id(p)}
+    done = 0
+    keys = list(ids)
+    for i in range(0, len(keys), 50):
+        r = requests.get("https://www.googleapis.com/youtube/v3/videos", timeout=30, params={
+            "part": "statistics", "id": ",".join(keys[i:i + 50]), "key": settings.youtube_api_key})
+        if not r.ok:
+            log.warning("YouTube stats failed: %s", r.text[:200])
+            continue
+        for item in r.json().get("items", []):
+            st = item.get("statistics", {})
+            _store(ids[item["id"]], int(st.get("viewCount", 0) or 0), int(st.get("likeCount", 0) or 0))
+            done += 1
+    return done
+
+
+def refresh_instagram(post: Post, account: Account) -> bool:
+    from .publish.meta import MetaError, graph
+
+    if not (post.external_id and account.access_token):
+        return False
+    views = likes = None
+    try:
+        data = graph("GET", f"{post.external_id}/insights", account.access_token, metric="views")
+        for m in data.get("data", []):
+            if m.get("name") == "views":
+                views = int((m.get("values") or [{}])[0].get("value", 0) or m.get("total_value", {}).get("value", 0))
+    except MetaError as e:
+        log.info("Instagram views unavailable for post %s: %s", post.id, e)
+    try:
+        likes = int(graph("GET", post.external_id, account.access_token, fields="like_count").get("like_count", 0))
+    except MetaError:
+        pass
+    if views is None and likes is None:
+        return False
+    _store(post, views if views is not None else post.views, likes if likes is not None else post.likes)
+    return True
+
+
+def _store(post: Post, views: int, likes: int) -> None:
+    with session() as s:
+        row = s.get(Post, post.id)
+        row.views, row.likes, row.stats_at = max(row.views, views), likes, utcnow()
+        s.add(row)
+        s.commit()
+
+
+def refresh_all(max_age_days: int = 30) -> int:
+    since = utcnow() - timedelta(days=max_age_days)
+    with session() as s:
+        posts = s.exec(select(Post).where(Post.status.in_(("posted", "exported")), Post.posted_at >= since)).all()
+        accounts = {a.id: a for a in s.exec(select(Account)).all()}
+    n = refresh_youtube([p for p in posts if youtube_id(p)])
+    for p in posts:
+        a = accounts.get(p.account_id)
+        if a and a.publisher == "meta_instagram" and p.external_id:
+            n += int(refresh_instagram(p, a))
+    log.info("stats: refreshed %s post(s)", n)
+    return n
+
+
+# --- earnings --------------------------------------------------------------------------------
+
+
+def creator_for_post(post: Post, cache: dict) -> Creator | None:
+    key = ("c", post.clip_id, post.carousel_id)
+    if key in cache:
+        return cache[key]
+    with session() as s:
+        source_id = None
+        if post.carousel_id:
+            car = s.get(Carousel, post.carousel_id)
+            source_id = car.source_id if car else None
+        elif post.clip_id:
+            clip = s.get(Clip, post.clip_id)
+            source_id = clip.source_id if clip else None
+        src = s.get(Source, source_id) if source_id else None
+        creator = s.get(Creator, src.creator_id) if src and src.creator_id else None
+    cache[key] = creator
+    return creator
+
+
+def earnings(post: Post, cache: dict) -> float:
+    c = creator_for_post(post, cache)
+    if not c or c.rights != "campaign" or not c.cpm_usd:
+        return 0.0
+    return post.views / 1000 * c.cpm_usd
+
+
+def summary(days: int = 30) -> dict:
+    since = utcnow() - timedelta(days=days)
+    with session() as s:
+        posts = s.exec(select(Post).where(Post.status.in_(("posted", "exported")))).all()
+    recent = [p for p in posts if p.posted_at and (p.posted_at if p.posted_at.tzinfo else p.posted_at.replace(tzinfo=since.tzinfo)) >= since]
+    cache: dict = {}
+    top = sorted(recent, key=lambda p: p.views, reverse=True)[:5]
+    return {
+        "posts": len(recent), "views": sum(p.views for p in recent), "likes": sum(p.likes for p in recent),
+        "earnings": sum(earnings(p, cache) for p in recent), "top": top, "days": days,
+        "all_views": sum(p.views for p in posts), "all_earnings": sum(earnings(p, cache) for p in posts),
+    }

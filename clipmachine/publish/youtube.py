@@ -138,4 +138,4 @@ class YouTubePublisher:
         while response is None:
             _status, response = request.next_chunk()
         vid = response["id"]
-        return PublishResult(status="posted", external_url=f"https://www.youtube.com/shorts/{vid}")
+        return PublishResult(status="posted", external_url=f"https://www.youtube.com/shorts/{vid}", external_id=vid)

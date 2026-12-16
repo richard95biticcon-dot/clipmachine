@@ -30,7 +30,7 @@ PUBLISH_PLATFORMS = ("youtube", "tiktok", "instagram")
 # Rights you hold to clip a creator. Only these may be published.
 RIGHTS = ("campaign", "permission", "own", "public_domain")
 RIGHTS_ALL = RIGHTS + ("unverified",)
-LAYOUTS = ("blur", "crop", "stack")
+LAYOUTS = ("auto", "blur", "crop", "stack")  # auto = center on the speaker's face, else blur
 
 
 class Niche(SQLModel, table=True):
@@ -63,7 +63,7 @@ class Creator(SQLModel, table=True):
     campaign_rules: str = ""  # e.g. "must tag @x, no music, 9:16, min 15s"
     # Facecam rectangle for the "stack" layout, as fractions "x,y,w,h" of the frame.
     facecam_rect: str = ""
-    default_layout: str = "blur"
+    default_layout: str = "auto"
     live_clip: bool = False  # record + auto-clip this creator while they are live
     active: bool = True
     created_at: datetime = Field(default_factory=utcnow)
@@ -133,7 +133,7 @@ class Clip(SQLModel, table=True):
     score: float = 0.0
     origin: str = "ai"  # ai | community_clip | manual | live
     auto: bool = False  # approved by autopilot
-    layout: str = "blur"
+    layout: str = "auto"
     crop_x: float = 0.5  # horizontal focus for "crop" layout, 0..1
     captions: bool = True
     caption_text: str = ""  # post caption / description
@@ -160,8 +160,11 @@ class Post(SQLModel, table=True):
     auto: bool = False  # scheduled by autopilot
     scheduled_at: Optional[datetime] = None
     external_url: str = ""
+    external_id: str = ""  # YouTube video id / Instagram media id / Facebook video id
     error: str = ""
     views: int = 0
+    likes: int = 0
+    stats_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=utcnow)
     posted_at: Optional[datetime] = None
 

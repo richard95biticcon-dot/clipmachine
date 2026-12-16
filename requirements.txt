@@ -10,6 +10,7 @@ google-auth-oauthlib>=1.2
 requests>=2.32
 numpy>=2.0
 pillow>=11              # carousel slide images
+opencv-python-headless>=4.10,<5   # face detection for smart auto-crop (5.x dropped the bundled detector)
 pydantic>=2.8
 # Optional: local transcription when a video has no platform captions (Twitch/Kick VODs).
 # Needs a GPU to keep up with multi-hour VODs; on CPU use model "small" or "base".

@@ -132,16 +132,45 @@ def _call_claude(client: anthropic.Anthropic, system: str, user: str) -> _Respon
     return out
 
 
+GAP_SECONDS = 10 * 60  # a silence this long means "not transcribed" (fast mode), not a pause
+
+
 def _windows(words: list[Word]) -> list[tuple[float, float]]:
+    """Time ranges sent to the model, each holding at most ~47 min of *transcript*.
+
+    Continuous transcripts are cut into overlapping 45-minute windows. Sparse ones (fast mode: only the
+    hottest parts of a long VOD were transcribed) are packed together, so 40 minutes of scattered moments
+    cost one call, not one call per moment.
+    """
     if not words:
         return []
-    total = words[-1].end
-    if total <= WINDOW_SECONDS + OVERLAP_SECONDS:
-        return [(0.0, total)]
-    out, t = [], 0.0
-    while t < total:
-        out.append((t, min(total, t + WINDOW_SECONDS + OVERLAP_SECONDS)))
-        t += WINDOW_SECONDS
+    limit = WINDOW_SECONDS + OVERLAP_SECONDS
+    chunks: list[tuple[float, float]] = []
+    start, prev = 0.0 if words[0].start < GAP_SECONDS else words[0].start, words[0].end
+    for w in words[1:]:
+        if w.start - prev > GAP_SECONDS:
+            chunks.append((start, prev))
+            start = w.start
+        prev = w.end
+    chunks.append((start, prev))
+    pieces: list[tuple[float, float]] = []
+    for a, b in chunks:
+        if b - a <= limit:
+            pieces.append((a, b))
+            continue
+        t = a
+        while t < b:
+            pieces.append((t, min(b, t + limit)))
+            t += WINDOW_SECONDS
+    out: list[tuple[float, float]] = []
+    content = 0.0
+    for a, b in pieces:
+        if out and len(chunks) > 1 and content + (b - a) <= limit and a > out[-1][1]:
+            out[-1] = (out[-1][0], b)
+            content += b - a
+        else:
+            out.append((a, b))
+            content = b - a
     return out
 
 

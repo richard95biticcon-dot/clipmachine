@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass
 import re
 from datetime import timedelta
@@ -102,13 +103,73 @@ def prepare_source(src: Source, status_after: str = "analyzing") -> Prepared:
                          f"(about {minutes}-{minutes * 2} min for this video; free, no AI cost).")
             _save(src)
             audio = download_audio(src.url, wd)
-            words = whisper_transcribe(audio, settings.whisper_model, settings.whisper_device)
-            peaks += energy_peaks(audio_energy(audio))
+            loud = energy_peaks(audio_energy(audio), top=max(10, int(src.duration / 600)))
+            fast_after = float(os.environ.get("CM_FAST_MODE_MINUTES", "75") or 0) * 60
+            if fast_after and src.duration > fast_after:
+                hints = loud + heatmap_peaks(heatmap) + _community_clip_peaks(src.id)
+                regions = hot_regions(hints, src.duration)
+                covered = sum(b - a for a, b in regions)
+                src.error = (f"Long video: transcribing only the {len(regions)} hottest parts "
+                             f"({int(covered / 60)} of {int(src.duration / 60)} min: loud moments, most-replayed, viewer clips). "
+                             "Set CM_FAST_MODE_MINUTES=0 in Settings to always transcribe everything.")
+                _save(src)
+                words = transcribe_regions(audio, regions, wd)
+                meta = src.meta
+                meta["fast_mode"] = [[round(a, 1), round(b, 1)] for a, b in regions]
+                src.meta_json = json.dumps(meta)
+            else:
+                words = whisper_transcribe(audio, settings.whisper_model, settings.whisper_device)
+            peaks += loud
             src.status, src.error = status_after, ""
             _save(src)
         peaks += heatmap_peaks(heatmap)
     save_words(words, words_path)
     return Prepared(words, heatmap, peaks)
+
+
+def _community_clip_peaks(source_id: int) -> list[Peak]:
+    with session() as s:
+        clips = s.exec(select(Clip).where(Clip.source_id == source_id, Clip.origin == "community_clip")).all()
+    return [Peak(c.start, c.end, 1.0, "viewer clip") for c in clips]
+
+
+def hot_regions(hints: list[Peak], duration: float, budget: float = 40 * 60, before: float = 90.0,
+                after: float = 45.0) -> list[tuple[float, float]]:
+    """Strongest hints first, padded (the setup comes before the reaction), merged, until ~40 min are covered."""
+    regions: list[list[float]] = []
+    for p in sorted(hints, key=lambda p: p.strength, reverse=True):
+        if sum(b - a for a, b in regions) >= budget:
+            break
+        regions.append([max(0.0, p.start - before), min(duration or p.end + after, p.end + after)])
+        regions.sort()
+        merged: list[list[float]] = []
+        for r in regions:
+            if merged and r[0] <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], r[1])
+            else:
+                merged.append(r)
+        regions = merged
+    if not regions:  # nothing stood out: take evenly spread samples rather than nothing
+        step = max(1.0, duration / 8)
+        regions = [[t, min(duration, t + 300)] for t in [i * step for i in range(8)]]
+    return [(a, b) for a, b in regions]
+
+
+def transcribe_regions(audio: Path, regions: list[tuple[float, float]], wd: Path) -> list[Word]:
+    """Speech-to-text only inside the given time ranges; word times stay on the full video's timeline."""
+    import subprocess
+
+    words: list[Word] = []
+    for i, (a, b) in enumerate(regions):
+        seg = wd / f"region_{i}.wav"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.2f}", "-t", f"{b - a:.2f}", "-i", str(audio),
+                        "-ac", "1", "-ar", "16000", str(seg)], check=True)
+        try:
+            for w in whisper_transcribe(seg, settings.whisper_model, settings.whisper_device):
+                words.append(Word(w.start + a, w.end + a, w.text))
+        finally:
+            seg.unlink(missing_ok=True)
+    return words
 
 
 def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
@@ -156,7 +217,7 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
             s.add(Clip(
                 source_id=src.id, start=c.start, end=c.end, title=c.title, hook=c.hook, reason=c.reason,
                 context_note=c.context_note, transcript=c.transcript, score=c.score, origin="ai",
-                layout=creator.default_layout if creator else "blur",
+                layout=creator.default_layout if creator else "auto",
                 caption_text=c.caption, hashtags=" ".join(dict.fromkeys(c.hashtags + default_tags)),
             ))
         src.status = "ready"
@@ -216,14 +277,14 @@ def analyze_capture(src: Source, niche: Optional[Niche], creator: Optional[Creat
         c = cands[0]
         clip = Clip(source_id=src.id, start=c.start, end=c.end, title=c.title, hook=c.hook, reason=c.reason,
                     context_note=c.context_note, transcript=c.transcript, score=c.score, origin="live",
-                    layout=creator.default_layout if creator else "blur", caption_text=c.caption,
+                    layout=creator.default_layout if creator else "auto", caption_text=c.caption,
                     hashtags=" ".join(dict.fromkeys(c.hashtags + default_tags.split())))
     else:
         start, end = max(0.0, trig - 25), min(duration, trig + 15)
         name = creator.name if creator else (src.channel or "Live")
         clip = Clip(source_id=src.id, start=start, end=end, title=f"{name} live moment", hook="",
                     reason=f"Live trigger: {meta.get('detail', '')} (raw cut: trim it before posting)",
-                    score=60, origin="live", layout=creator.default_layout if creator else "blur",
+                    score=60, origin="live", layout=creator.default_layout if creator else "auto",
                     captions=bool(words), hashtags=default_tags)
     auto = bool(meta.get("auto_render"))
     clip.status = "approved" if auto else "suggested"
@@ -269,11 +330,14 @@ def render_clip(clip_id: int) -> Path:
             log.warning("rendering clip %s without captions: %s", clip.id, e)
 
     out = settings.renders_dir / f"clip_{clip.id}.mp4"
-    render(RenderSpec(
+    spec = RenderSpec(
         input_path=input_path, output_path=out, start=clip.start - offset, end=clip.end - offset, words=words,
         hook=clip.hook, layout=clip.layout, crop_x=clip.crop_x,
         facecam_rect=creator.facecam_rect if creator else "", captions=clip.captions,
-    ))
+    )
+    render(spec)
+    if clip.layout == "auto":
+        clip.crop_x = spec.crop_x  # what auto chose (the layout stays "auto" so re-renders decide again)
     clip.render_path, clip.status = str(out), "rendered"
     _save(clip)
     from . import autopilot
@@ -331,6 +395,7 @@ def publish_post(post_id: int) -> str:
     _save(post)
     result = get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags)
     post.status, post.external_url, post.error = result.status, result.external_url, ""
+    post.external_id = result.external_id
     post.posted_at = utcnow()
     _save(post)
     return result.status
@@ -369,7 +434,7 @@ def _publish_carousel_post(post: Post, account: Account) -> str:
     publisher = get_publisher(account.publisher)
     if hasattr(publisher, "publish_carousel"):
         result = publisher.publish_carousel(car, [Path(sl.render_path) for sl in slides], account, caption)
-        post.status, post.external_url = result.status, result.external_url
+        post.status, post.external_url, post.external_id = result.status, result.external_url, result.external_id
     else:  # download & post: the ZIP is the package
         post.status, post.external_url = "exported", ""
         post.error = ""

@@ -20,6 +20,7 @@ class PublishResult:
     status: str  # posted | exported
     external_url: str = ""
     note: str = ""
+    external_id: str = ""
 
 
 class Publisher(Protocol):

@@ -31,13 +31,14 @@ class RenderSpec:
     end: float
     words: list[Word]  # timestamps on the input_path timeline
     hook: str = ""
-    layout: str = "blur"
+    layout: str = "auto"  # auto = find the speaker's face (facecrop.py), else blur
     crop_x: float = 0.5
     facecam_rect: str = ""  # "x,y,w,h" fractions of the source frame
     size: tuple[int, int] = (W, H)  # (1080, 1350) for 4:5 carousel slides
     captions: bool = True
     font: str = ""
     highlight_bgr: str = "00E5FF"  # ASS colours are BGR: this is a warm yellow
+    note: str = ""  # filled by render(): why the auto layout chose what it chose
 
 
 # --- ASS subtitles -------------------------------------------------------------
@@ -164,6 +165,10 @@ def render(spec: RenderSpec) -> Path:
     duration = spec.end - spec.start
     if duration <= 0:
         raise ValueError("clip end must be after start")
+    if spec.layout == "auto":
+        from .facecrop import resolve
+
+        spec.layout, spec.crop_x, spec.note = resolve("auto", spec.input_path, spec.start, spec.end, spec.size, spec.crop_x)
     spec.output_path.parent.mkdir(parents=True, exist_ok=True)
     ass_path = spec.output_path.with_suffix(".ass")
     rel_words = [

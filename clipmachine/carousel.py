@@ -444,7 +444,7 @@ def render_carousel(carousel_id: int, force: bool = False) -> int:
                 seg = [Word(w.start - offset, w.end - offset, w.text) for w in slice_words(words, sl.start, sl.end)]
                 path = render(RenderSpec(input_path=inp, output_path=out_dir / f"slide_{sl.id}.mp4",
                                          start=sl.start - offset, end=sl.end - offset, words=seg, hook=clean(sl.headline),
-                                         layout=creator.default_layout if creator else "blur", size=(SLIDE_W, SLIDE_H),
+                                         layout=creator.default_layout if creator else "auto", size=(SLIDE_W, SLIDE_H),
                                          facecam_rect=creator.facecam_rect if creator else ""))
             else:
                 frame = _frame(src, sl.start, cache)

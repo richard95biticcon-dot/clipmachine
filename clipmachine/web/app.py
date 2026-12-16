@@ -178,7 +178,72 @@ def dashboard(request: Request):
         google_ready = False
     return templates.TemplateResponse(request, "dashboard.html", {"niches": niches, "stats": stats, "jobs": jobs,
                                                                   "settings": settings, "google_ready": google_ready,
-                                                                  "spend": costs.summary()})
+                                                                  "spend": costs.summary(), **_results_context()})
+
+
+def _results_context() -> dict:
+    from .. import housekeeping, stats
+
+    res = stats.summary(30)
+    with session() as s:
+        accounts = {a.id: a for a in s.exec(select(Account)).all()}
+        clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_([p.clip_id for p in res["top"]]))).all()}
+    return {"results": res, "top_accounts": accounts, "top_clips": clips,
+            "disk": housekeeping.human(housekeeping.disk_usage()), "keep_days": housekeeping.keep_days()}
+
+
+@app.post("/stats/refresh")
+def refresh_stats(request: Request):
+    from ..stats import refresh_all
+
+    n = refresh_all()
+    return RedirectResponse((request.headers.get("referer") or "/posts").split("?")[0] + f"?ok=Updated+views+on+{n}+post(s)",
+                            status_code=303)
+
+
+@app.post("/cleanup")
+def run_cleanup(request: Request):
+    from ..housekeeping import cleanup, human
+
+    freed = cleanup()
+    return RedirectResponse(f"/?ok=Cleanup+freed+{human(freed).replace(' ', '+')}", status_code=303)
+
+
+SETTING_DEFAULTS = {
+    "CM_CLAUDE_MODEL": "claude-opus-5-5", "CM_CLAUDE_EFFORT": "medium", "CM_CLAUDE_DAILY_CAP_USD": "10",
+    "CM_LANGUAGE": "en", "CM_REGION": "US", "CM_DISCOVERY_MINUTES": "30", "CM_POST_WINDOW": "9-23",
+    "CM_WHISPER_MODEL": "small", "CM_WORKERS": "2", "CM_FAST_MODE_MINUTES": "75", "CM_LIVE_MAX_STREAMS": "3",
+    "CM_MIN_CLIP_SECONDS": "15", "CM_MAX_CLIP_SECONDS": "90", "CM_CANDIDATES_PER_SOURCE": "8", "CM_KEEP_DAYS": "7",
+}
+
+
+@app.get("/settings")
+def settings_page(request: Request, saved: str | None = None):
+    from .. import settings_store as st
+
+    return templates.TemplateResponse(request, "settings.html", {
+        "sections": st.SECTIONS, "values": st.current(), "masked": st.masked, "defaults": SETTING_DEFAULTS,
+        "saved": None if saved is None else [k for k in saved.split(",") if k],
+    })
+
+
+@app.post("/settings")
+async def save_settings(request: Request):
+    from .. import settings_store as st
+
+    form = await request.form()
+    updates: dict[str, str | None] = {}
+    for key, field in st.ALL_FIELDS.items():
+        raw = str(form.get(key) or "").strip()
+        if field.secret:
+            if form.get(f"clear_{key}"):
+                updates[key] = None
+            elif raw:
+                updates[key] = raw
+        elif key in form:
+            updates[key] = raw or None
+    changed = st.save(updates)
+    return RedirectResponse("/settings?saved=" + ",".join(changed), status_code=303)
 
 
 @app.get("/setup/check")
@@ -525,7 +590,7 @@ async def add_manual_clip(request: Request, source_id: int):
     creator = _get(Creator, src.creator_id) if src.creator_id else None
     with session() as s:
         s.add(Clip(source_id=source_id, start=parse_ts(f["start"]), end=parse_ts(f["end"]), title=f.get("title", ""),
-                   hook=f.get("hook", ""), origin="manual", score=50, layout=creator.default_layout if creator else "blur"))
+                   hook=f.get("hook", ""), origin="manual", score=50, layout=creator.default_layout if creator else "auto"))
         s.commit()
     return _back(request)
 
@@ -687,8 +752,12 @@ def posts_page(request: Request):
 
             folder = f"{a.platform}_{_slug(a.handle)}" if a else ""
             exports[p.id] = f"/media/exports/{folder}/post{p.id}_clip{p.clip_id}"
+    from ..stats import earnings
+
+    cache: dict = {}
+    earn = {p.id: earnings(p, cache) for p in posts if p.views}
     return templates.TemplateResponse(request, "posts.html", {"posts": posts, "clips": clips, "accounts": accounts,
-                                                              "exports": exports, "cars": cars, "zips": zips})
+                                                              "exports": exports, "cars": cars, "zips": zips, "earn": earn})
 
 
 @app.post("/posts/{post_id}")

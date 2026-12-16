@@ -2,9 +2,12 @@
 {% block title %}Posts · Clip Machine{% endblock %}
 {% block body %}
 <h1>Posts</h1>
-<p class="muted">Exported posts: download the video + caption, post from the account, then paste the live URL here (campaigns pay on submitted URLs).</p>
+<section class="row between">
+  <p class="muted">⚡ posts go out by themselves. 📦 exported posts: download the video + caption, post it, then paste the live link here (campaigns pay on submitted links). Views update every 3 hours for YouTube and Instagram.</p>
+  <form method="post" action="/stats/refresh"><button class="ghost">↻ Refresh views</button></form>
+</section>
 <table class="card">
-  <tr><th>#</th><th>Clip</th><th>Account</th><th>Status</th><th>Package / link</th><th>Views</th><th></th></tr>
+  <tr><th>#</th><th>Clip</th><th>Account</th><th>Status</th><th>Package / link</th><th>Views</th><th>Est. $</th><th></th></tr>
   {% for p in posts %}{% set c = clips.get(p.clip_id) %}{% set a = accounts.get(p.account_id) %}
   <tr>
     <td>{{ p.id }}</td>
@@ -18,7 +21,8 @@
       {% if p.id in zips and p.status == 'exported' %}<a href="{{ zips[p.id] }}" download>carousel ZIP</a>{% endif %}
       {% if p.external_url %} <a href="{{ p.external_url }}" target="_blank">live post ↗</a>{% endif %}
     </td>
-    <td>{{ p.views or '' }}</td>
+    <td>{{ p.views|compact if p.views else '' }}{% if p.likes %}<div class="muted small">{{ p.likes|compact }} likes</div>{% endif %}</td>
+    <td class="ok-t">{% if earn.get(p.id) %}${{ '%.2f'|format(earn[p.id]) }}{% endif %}</td>
     <td>
       <form method="post" action="/posts/{{ p.id }}" class="row small">
         {% if p.status in ('exported','posted') %}<input name="external_url" placeholder="paste live URL" value="{{ p.external_url }}"><input name="views" type="number" placeholder="views" style="width:6em">{% endif %}

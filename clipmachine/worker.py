@@ -136,6 +136,31 @@ def recover_stuck() -> None:
 
 
 _last_autopilot = [0.0]
+_last_stats = [0.0]
+_last_cleanup = [0.0]
+
+
+def run_periodic() -> None:
+    """Every 3 h refresh post views; once a day clean old working files."""
+    import time as _t
+
+    now = _t.time()
+    if now - _last_stats[0] > 3 * 3600:
+        _last_stats[0] = now
+        try:
+            from .stats import refresh_all
+
+            refresh_all()
+        except Exception:
+            log.exception("stats refresh failed")
+    if now - _last_cleanup[0] > 24 * 3600:
+        _last_cleanup[0] = now
+        try:
+            from .housekeeping import cleanup
+
+            cleanup()
+        except Exception:
+            log.exception("cleanup failed")
 
 
 def run_autopilot(every: float = 120.0) -> None:
@@ -168,6 +193,7 @@ def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane
             if not fast_lane and lead:
                 schedule_discovery()
                 run_autopilot()
+                run_periodic()
             if not run_one(LIVE_PRIORITY if fast_lane else None):
                 stop.wait(1.0 if fast_lane else idle_sleep)
         except Exception:  # never let the loop die

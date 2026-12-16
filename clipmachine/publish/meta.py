@@ -31,7 +31,7 @@ from . import PublishResult
 log = logging.getLogger(__name__)
 
 SCOPES = ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "instagram_basic",
-          "instagram_content_publish", "business_management"]
+          "instagram_content_publish", "instagram_manage_insights", "business_management"]
 POLL_EVERY, POLL_TIMEOUT = 5.0, 15 * 60
 
 _pending_states: dict[str, int] = {}  # oauth state -> niche id
@@ -240,13 +240,15 @@ class MetaInstagramPublisher:
     def publish(self, clip: Clip, account: Account, post: Post, title: str, description: str, tags: list[str]) -> PublishResult:
         _need_token(account)
         caption = _caption(title, description, tags)
-        _id, link = publish_ig_reel(account, Path(clip.render_path), caption, trial=post.trial)
-        return PublishResult(status="posted", external_url=link or f"https://www.instagram.com/{account.handle.lstrip('@')}/")
+        media_id, link = publish_ig_reel(account, Path(clip.render_path), caption, trial=post.trial)
+        return PublishResult(status="posted", external_url=link or f"https://www.instagram.com/{account.handle.lstrip('@')}/",
+                             external_id=media_id)
 
     def publish_carousel(self, carousel: Carousel, slides: list[Path], account: Account, caption: str) -> PublishResult:
         _need_token(account)
-        _id, link = publish_ig_carousel(account, slides, caption)
-        return PublishResult(status="posted", external_url=link or f"https://www.instagram.com/{account.handle.lstrip('@')}/")
+        media_id, link = publish_ig_carousel(account, slides, caption)
+        return PublishResult(status="posted", external_url=link or f"https://www.instagram.com/{account.handle.lstrip('@')}/",
+                             external_id=media_id)
 
 
 class MetaFacebookPublisher:
@@ -256,8 +258,8 @@ class MetaFacebookPublisher:
         _need_token(account)
         if clip.duration > 90:
             raise PermissionError("Facebook Reels must be 90 seconds or shorter: trim the clip first.")
-        _id, link = publish_fb_reel(account, Path(clip.render_path), _caption(title, description, tags))
-        return PublishResult(status="posted", external_url=link)
+        video_id, link = publish_fb_reel(account, Path(clip.render_path), _caption(title, description, tags))
+        return PublishResult(status="posted", external_url=link, external_id=video_id)
 
 
 def _need_token(account: Account) -> None:
