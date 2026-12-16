@@ -146,8 +146,9 @@ def test_translation_is_cached_and_billed(sample_video):
 
 def test_spanish_page_gets_translated_render(sample_video, monkeypatch):
     n, src, clip, en, es = _clip_for_translation(sample_video)
-    real_get = translate.get
-    monkeypatch.setattr(translate, "get", lambda cid, lang, call=None: real_get(cid, lang, call=fake_es))
+    import clipmachine.llm
+
+    monkeypatch.setattr(clipmachine.llm, "structured_call", lambda system, user, schema, **kw: fake_es(system, user, schema))
     with TestClient(app) as client:
         client.post(f"/accounts/{es.id}", data={"language": "pt", "niche_id": str(n.id)})
         with session() as s:
@@ -159,7 +160,7 @@ def test_spanish_page_gets_translated_render(sample_video, monkeypatch):
         posts = {p.account_id: p for p in s.exec(select(Post).where(Post.clip_id == clip.id)).all()}
     pipeline.publish_post(posts[es.id].id)
     pipeline.publish_post(posts[en.id].id)
-    out = translate.lang_path(clip.id, "es")
+    out = translate.existing(clip.id)["es"]
     assert out.exists()
     ass = out.with_suffix(".ass").read_text()
     assert "Lo perdió todo" in ass and "perdió" in ass and "everything" not in ass
@@ -171,3 +172,163 @@ def test_spanish_page_gets_translated_render(sample_video, monkeypatch):
     assert p_en.status == "exported"
     with TestClient(app) as client:
         assert "ES ▶" in client.get("/queue").text
+
+
+# --- review fixes -------------------------------------------------------------------------------
+
+
+def test_translated_hooks_keep_their_positions(sample_video):
+    n, src, clip, en, es = _clip_for_translation(sample_video)
+    with session() as s:
+        c = s.get(Clip, clip.id)
+        c.hook, c.alt_hooks = "", "Alt one\nAlt two"  # a hand-made clip without a main hook
+        s.add(c); s.commit()
+
+    def reply(system, user, schema):
+        return ({"lines": ["Lo perdió todo.", "Luego lo reconstruyó."], "hooks": ["", "Uno"], "title": "t",
+                 "caption": "c", "context_note": "", "emphasis": []}, {"input_tokens": 10, "output_tokens": 10})
+
+    tr = translate.get(clip.id, "es", call=reply)
+    assert tr["hooks"] == ["", "Uno", "Uno"]  # no hook stays no hook; a missing one reuses a translated one
+
+
+def test_fit_spreads_evenly_to_the_end():
+    spans = [(float(i), i + 1.0, "x") for i in range(10)]
+    out = translate.fit(["one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"], spans)
+    counts = [len(t.split()) for _, _, t in out]
+    assert sum(counts) == 15 and min(counts) >= 1 and counts[-1] >= 1
+
+
+def test_no_subtitles_back_is_an_error(sample_video):
+    from clipmachine.errors import LLMError
+
+    n, src, clip, en, es = _clip_for_translation(sample_video)
+
+    def empty(system, user, schema):
+        return ({"lines": [], "hooks": ["x"], "title": "t", "caption": "", "context_note": "", "emphasis": []},
+                {"input_tokens": 10, "output_tokens": 10})
+
+    try:
+        translate.get(clip.id, "es", call=empty)
+        raise AssertionError("should fail")
+    except LLMError:
+        pass
+
+
+def test_parallel_publishes_translate_and_render_once(sample_video, monkeypatch):
+    import threading
+
+    import clipmachine.llm
+
+    n, src, clip, en, es = _clip_for_translation(sample_video)
+    calls = []
+
+    def slow(system, user, schema, **kw):
+        calls.append(1)
+        import time
+        time.sleep(0.3)
+        return fake_es(system, user, schema)
+
+    monkeypatch.setattr(clipmachine.llm, "structured_call", slow)
+    renders = []
+    real = pipeline.render_clip
+    monkeypatch.setattr(pipeline, "render_clip", lambda *a, **k: renders.append(1) or real(*a, **k))
+    out = []
+    threads = [threading.Thread(target=lambda: out.append(translate.ensure_render(clip.id, "es"))) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1 and len(renders) == 1 and len({p for _, p in out}) == 1 and out[0][1].exists()
+    old = out[0][1]
+    with session() as s:  # the clip changes: new translation, new file name, the old video is never reused
+        c = s.get(Clip, clip.id)
+        c.title = "New title"
+        s.add(c); s.commit()
+    _, new = translate.ensure_render(clip.id, "es")
+    assert new != old and new.exists() and not old.exists()
+
+
+def test_translated_post_waits_when_ai_cap_is_reached(sample_video, monkeypatch):
+    from clipmachine import costs
+
+    n, src, clip, en, es = _clip_for_translation(sample_video)
+    with session() as s:
+        p = Post(clip_id=clip.id, account_id=es.id)
+        s.add(p); s.commit(); s.refresh(p)
+
+    def capped():
+        raise costs.BudgetExceeded("cap")
+
+    monkeypatch.setattr(costs, "check_budget", capped)
+    assert pipeline.publish_post(p.id) == "deferred"
+    with session() as s:
+        row = s.get(Post, p.id)
+    assert row.status == "queued" and "AI cap" in row.error and row.scheduled_at > utcnow()
+
+
+def test_no_transcript_uses_render_words_and_never_original_captions(sample_video, tmp_path):
+    from clipmachine.render import RenderSpec, render
+
+    n, src, clip, en, es = _clip_for_translation(sample_video)
+    (pipeline.work_dir(src.id) / "words.json").unlink()
+    assert translate.chunks(translate._clip_words(clip)) == []
+    save_words(WORDS, pipeline.work_dir(src.id) / f"clip{clip.id}_words.json")  # what the main render transcribed
+    assert [s[2] for s in translate.chunks(translate._clip_words(clip))] == ["He lost everything.", "Then he rebuilt it."]
+    spec = RenderSpec(sample_video, tmp_path / "x.mp4", 1, 6, WORDS, hook="Hola", layout="blur", caption_lines=[])
+    render(spec)
+    ass = (tmp_path / "x.ass").read_text()
+    assert "everything" not in ass and "Hola" in ass
+
+
+def test_saving_a_clip_keeps_ab_renders_unless_hooks_change(sample_video):
+    n, src, clip, en, es = _clip_for_translation(sample_video)
+    with session() as s:
+        c = s.get(Clip, clip.id)
+        c.alt_hooks = "Alt one\nAlt two"
+        s.add(c); s.commit()
+    v1 = pipeline.variant_path(clip.id, 1)
+    v1.parent.mkdir(parents=True, exist_ok=True)
+    v1.write_bytes(b"x")
+    with TestClient(app) as client:
+        client.post(f"/clips/{clip.id}", data={"title": "New", "alt_hooks": "Alt one\r\nAlt two\r\n", "action": "save"})
+        assert v1.exists()  # browsers send CRLF: same hooks, keep the video
+        client.post(f"/clips/{clip.id}", data={"alt_hooks": "Alt one\r\nDifferent", "action": "save"})
+    assert not v1.exists()
+    with session() as s:
+        assert s.get(Clip, clip.id).alt_hooks == "Alt one\nDifferent"
+
+
+def test_phone_password_with_accents(monkeypatch):
+    import base64
+
+    monkeypatch.setenv("CM_APP_PASSWORD", "contraseña")
+    with TestClient(app, client=("192.168.1.50", 5000)) as phone:
+        ok = {"Authorization": "Basic " + base64.b64encode("me:contraseña".encode()).decode()}
+        assert phone.get("/", headers=ok).status_code == 200
+
+
+def test_settings_keep_quotes_in_values(tmp_path):
+    from clipmachine.config import parse_dotenv
+    from clipmachine.settings_store import save
+
+    env = tmp_path / ".env"
+    save({"CM_APP_PASSWORD": 'my"pass word'}, env)
+    assert parse_dotenv(env.read_text())["CM_APP_PASSWORD"] == 'my"pass word'
+
+
+def test_duplicates_any_language_and_no_stacked_warnings():
+    ru = "я вложил все деньги в эту сделку и банк позвонил мне в воскресенье и сказал что перевод не прошел"
+    assert pipeline.similarity(ru, "ну " + ru) > 0.8
+    with session() as s:
+        n = Niche(name="Re")
+        s.add(n); s.commit(); s.refresh(n)
+        src = Source(niche_id=n.id, url="https://www.youtube.com/watch?v=rrrrrrrrrrr")
+        s.add(src); s.commit(); s.refresh(src)
+        old = Clip(source_id=src.id, start=0, end=20, transcript=ru, status="rendered", title="old")
+        new = Clip(source_id=src.id, start=50, end=70, transcript=ru, title="new", reason="why")
+        s.add(old); s.add(new); s.commit(); s.refresh(new)
+    assert pipeline.mark_duplicates(n.id, [new.id]) == 1
+    assert pipeline.mark_duplicates(n.id, [new.id]) == 0  # re-analyze: already flagged, not again
+    with session() as s:
+        assert s.get(Clip, new.id).reason.count("Repeats clip") == 1

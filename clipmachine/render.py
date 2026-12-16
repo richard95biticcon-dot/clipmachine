@@ -12,7 +12,8 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from typing import Optional
 from pathlib import Path
 
 from .config import settings
@@ -44,7 +45,7 @@ class RenderSpec:
     watermark: str = ""  # e.g. your @handle, small in a corner
     font: str = ""
     highlight_bgr: str = "00E5FF"  # ASS colours are BGR: this is a warm yellow
-    caption_lines: list = field(default_factory=list)  # [(start, end, text)]: translated subtitles (input timeline)
+    caption_lines: Optional[list] = None  # [(start, end, text)]: translated subtitles (input timeline); [] = none
     note: str = ""  # filled by render(): why the auto layout chose what it chose
 
 
@@ -302,7 +303,7 @@ def render(spec: RenderSpec) -> Path:
             spec.note = (spec.note + "; " if spec.note else "") + f"tightened: cut {cut:.1f}s of pauses"
     out_duration = sum(b - a for a, b in segments) if segments else duration
     caption_words = rel_words
-    if spec.caption_lines:  # translated subtitles; the cuts still follow the real speech
+    if spec.caption_lines is not None:  # translated subtitles (never the original words); cuts follow the speech
         caption_words = [Word(max(0.0, w.start - spec.start), min(duration, w.end - spec.start), w.text)
                          for w in line_words(spec.caption_lines) if w.end > spec.start and w.start < spec.end]
         if segments:

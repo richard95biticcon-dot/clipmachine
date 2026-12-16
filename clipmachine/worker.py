@@ -44,7 +44,7 @@ def _run(job: Job) -> str:
 
         with session() as s:
             clip = s.get(Clip, job.ref_id)
-        done = [lang for lang in translate.languages_for(clip) if pipeline.render_clip(clip.id, 0, lang=lang)]
+        done = [lang for lang in translate.languages_for(clip) if translate.ensure_render(clip.id, lang)]
         return "translated: " + (", ".join(done) or "no pages in other languages")
     if job.kind == "rehook_clip":
         return pipeline.rehook_clip(job.ref_id)

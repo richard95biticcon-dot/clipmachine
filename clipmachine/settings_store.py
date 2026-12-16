@@ -85,7 +85,11 @@ def masked(value: str) -> str:
 
 
 def _quote(value: str) -> str:
-    return value if _SAFE.match(value) else '"' + value.replace('"', "'") + '"'
+    if _SAFE.match(value):
+        return value
+    if '"' in value and "'" not in value:
+        return "'" + value + "'"
+    return '"' + value.replace('"', "'") + '"'
 
 
 def save(updates: dict[str, str | None], path: Path = ENV_PATH) -> list[str]:

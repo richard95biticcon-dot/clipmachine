@@ -143,11 +143,15 @@
   else if (cards.length && location.hash) select(cur);
   document.addEventListener('keydown', e => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
-    const card = cards[cur];
     const k = e.key.toLowerCase();
-    if (k === 'j') select(cards.some(c => c.classList.contains('sel')) ? cur + 1 : cur);
+    const selected = cards.some(c => c.classList.contains('sel'));
+    if (!'jkpaxeh'.includes(k) || k.length !== 1) return;
+    e.preventDefault();
+    if (k === 'j') select(selected ? cur + 1 : cur);
     else if (k === 'k') select(cur - 1);
-    else if (!card) return;
+    else if (!selected) select(cur);  // first press only highlights: nothing happens to a clip you can't see
+    const card = selected && cards[cur];
+    if (!card || k === 'j' || k === 'k') return;
     else if (k === 'p') { select(cur, false); card.querySelector('[data-preview]')?.click(); }
     else if (k === 'a' || k === 'x') {
       const b = card.querySelector(`[data-key="${k}"]`);
@@ -155,8 +159,6 @@
     }
     else if (k === 'e') { const d = card.querySelector('details.edit'); if (d) { d.open = !d.open; if (d.open) d.querySelector('input')?.focus(); } }
     else if (k === 'h') { card.querySelector('form[action$="/rehook"] button')?.click(); }
-    else return;
-    e.preventDefault();
   });
 </script>
 {% endblock %}

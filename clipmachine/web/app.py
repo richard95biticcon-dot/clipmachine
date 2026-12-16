@@ -87,7 +87,7 @@ async def phone_password(request: Request, call_next):
         if auth.lower().startswith("basic "):
             try:
                 _user, _, given = base64.b64decode(auth[6:]).decode("utf-8").partition(":")
-                ok = hmac.compare_digest(given, pw)
+                ok = hmac.compare_digest(given.encode("utf-8"), pw.encode("utf-8"))
             except Exception:
                 ok = False
         if not ok:
@@ -762,12 +762,16 @@ async def update_clip(request: Request, clip_id: int):
     action = f.get("action", "save")
     with session() as s:
         c = s.get(Clip, clip_id)
-        old_alts = c.alt_hooks
+        from ..pipeline import clip_hooks
+
+        old_hooks = clip_hooks(c)
+        if "alt_hooks" in f:  # browsers send CRLF; store one clean hook per line
+            f["alt_hooks"] = "\n".join(h.strip() for h in f["alt_hooks"].splitlines() if h.strip())
         for k in ("title", "hook", "context_note", "caption_text", "hashtags", "layout", "caption_style", "emphasis",
                   "alt_hooks"):
             if k in f:
                 setattr(c, k, f[k])
-        if c.alt_hooks.strip() != (old_alts or "").strip():
+        if clip_hooks(c)[1:] != old_hooks[1:]:
             from ..pipeline import drop_variant_renders
 
             drop_variant_renders(clip_id)

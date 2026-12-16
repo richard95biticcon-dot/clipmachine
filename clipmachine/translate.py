@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -74,16 +75,38 @@ def fit(lines: list[str], spans: list[tuple[float, float, str]]) -> list[tuple[f
         return [(a, b, t.strip()) for (a, b, _), t in zip(spans, lines)]
     words = " ".join(lines).split()
     total = sum(b - a for a, b, _ in spans) or 1.0
-    out, i = [], 0
-    for k, (a, b, _) in enumerate(spans):
-        n = len(words) - i if k == len(spans) - 1 else round(len(words) * (b - a) / total)
-        out.append((a, b, " ".join(words[i:i + n])))
-        i += n
+    out, i, elapsed = [], 0, 0.0
+    for a, b, _ in spans:  # cumulative boundaries: rounding never piles up at the end
+        elapsed += b - a
+        j = round(len(words) * elapsed / total)
+        out.append((a, b, " ".join(words[i:j])))
+        i = j
     return out
 
 
-def lang_path(clip_id: int, lang: str, variant: int = 0) -> Path:
-    return settings.renders_dir / (f"clip_{clip_id}_{lang}.mp4" if variant == 0 else f"clip_{clip_id}_{lang}_v{variant}.mp4")
+def lang_path(clip_id: int, lang: str, key: str, variant: int = 0) -> Path:
+    """The translation's fingerprint is in the name: a changed translation can never reuse an old video."""
+    base = f"clip_{clip_id}_{lang}_{key[:8]}"
+    return settings.renders_dir / (f"{base}.mp4" if variant == 0 else f"{base}_v{variant}.mp4")
+
+
+_locks: dict[tuple[int, str], threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def lock(clip_id: int, lang: str) -> threading.Lock:
+    """One translation + render at a time per clip and language (publish jobs run in parallel)."""
+    with _locks_guard:
+        return _locks.setdefault((clip_id, lang), threading.Lock())
+
+
+def _remove_old(clip_id: int, lang: str, key: str) -> None:
+    for old in settings.renders_dir.glob(f"clip_{clip_id}_{lang}_*.*"):
+        if not old.name.startswith(f"clip_{clip_id}_{lang}_{key[:8]}"):
+            try:
+                old.unlink()
+            except OSError:
+                pass  # in use (uploading): never reused anyway, cleanup gets it later
 
 
 def _key(clip: Clip, spans: list, hooks: list[str]) -> str:
@@ -93,18 +116,26 @@ def _key(clip: Clip, spans: list, hooks: list[str]) -> str:
 
 
 def _clip_words(clip: Clip) -> list[Word]:
+    """The clip's words: from the video's transcript, else the ones transcribed when the clip was rendered."""
     from .pipeline import work_dir
     from .transcript import load_words
 
-    path = work_dir(clip.source_id) / "words.json"
-    if not path.exists():
-        return []
-    return [w for w in load_words(path) if w.end > clip.start and w.start < clip.end]
+    for path in (work_dir(clip.source_id) / "words.json", work_dir(clip.source_id) / f"clip{clip.id}_words.json"):
+        if path.exists():
+            words = [w for w in load_words(path) if w.end > clip.start and w.start < clip.end]
+            if words:
+                return words
+    return []
 
 
 def get(clip_id: int, lang: str, call=None) -> dict:
-    """{"lines": [(start, end, text)] on the source timeline, "hooks", "title", "caption", "context_note", "emphasis"}.
-    Cached; Claude is called only when this clip (or its texts) changed."""
+    """{"lines": [(start, end, text)] on the source timeline, "hooks", "title", "caption", "context_note", "emphasis",
+    "key"}. Cached; Claude is called only when this clip (or its texts) changed."""
+    with lock(clip_id, lang):
+        return _get(clip_id, lang, call)
+
+
+def _get(clip_id: int, lang: str, call=None) -> dict:
     from . import costs
     from .errors import LLMError
     from .pipeline import clip_hooks
@@ -119,7 +150,7 @@ def get(clip_id: int, lang: str, call=None) -> dict:
     with session() as s:
         row = s.exec(select(Translation).where(Translation.clip_id == clip_id, Translation.lang == lang)).first()
     if row and row.key == key:
-        return json.loads(row.data_json)
+        return dict(json.loads(row.data_json), key=key)
 
     costs.check_budget()
     payload = {"language": name(lang), "title": clip.title, "hooks": hooks, "caption": clip.caption_text,
@@ -135,14 +166,18 @@ def get(clip_id: int, lang: str, call=None) -> dict:
         costs.record("translate", clip.source_id, e.usage)
         raise
     costs.record("translate", clip.source_id, usage)
-    out_hooks = [" ".join(str(h).split()) for h in data.get("hooks", []) if str(h).strip()]
-    if not out_hooks:
-        out_hooks = list(hooks)
-    while len(out_hooks) < len(hooks):  # fewer came back: reuse the translated main hook
-        out_hooks.append(out_hooks[0])
+    lines = [str(x) for x in data.get("lines", [])]
+    if spans and not any(x.strip() for x in lines):
+        raise LLMError("The translation came back without subtitles; try again", {})
+    raw = [" ".join(str(h).split()) for h in data.get("hooks", [])]
+    fallback = next((h for h in raw if h), "")
+    out_hooks = []
+    for i, h in enumerate(hooks):  # same positions as the original hooks (variant numbers depend on it)
+        t = raw[i] if i < len(raw) else ""
+        out_hooks.append(t if t else ("" if not h.strip() else (fallback or h)))
     result = {
-        "lines": [list(x) for x in fit([str(x) for x in data.get("lines", [])], spans)] if spans else [],
-        "hooks": out_hooks[:len(hooks)],
+        "lines": [list(x) for x in fit(lines, spans)] if spans else [],
+        "hooks": out_hooks,
         "title": str(data.get("title", "")).strip() or clip.title,
         "caption": str(data.get("caption", "")).strip(),
         "context_note": str(data.get("context_note", "")).strip(),
@@ -154,9 +189,20 @@ def get(clip_id: int, lang: str, call=None) -> dict:
         row.key, row.data_json, row.created_at = key, json.dumps(result, ensure_ascii=False), utcnow()
         s.add(row)
         s.commit()
-    for old in settings.renders_dir.glob(f"clip_{clip_id}_{lang}*.*"):  # renders of an older translation
-        old.unlink(missing_ok=True)
-    return result
+    _remove_old(clip_id, lang, key)
+    return dict(result, key=key)
+
+
+def ensure_render(clip_id: int, lang: str, variant: int = 0) -> tuple[dict, Path]:
+    """The translation and its rendered video (made if missing), safe to call from parallel jobs."""
+    from .pipeline import render_clip
+
+    with lock(clip_id, lang):
+        tr = _get(clip_id, lang)
+        path = lang_path(clip_id, lang, tr["key"], variant)
+        if not path.exists():
+            render_clip(clip_id, variant, lang=lang, translation=tr)
+    return tr, path
 
 
 def languages_for(clip: Clip) -> list[str]:
@@ -170,7 +216,10 @@ def languages_for(clip: Clip) -> list[str]:
 
 
 def existing(clip_id: int) -> dict[str, Path]:
-    return {lang: p for lang in LANGUAGES if (p := lang_path(clip_id, lang)).exists()}
+    """Translated videos already made for this clip (current translations only)."""
+    with session() as s:
+        rows = s.exec(select(Translation).where(Translation.clip_id == clip_id)).all()
+    return {r.lang: p for r in rows if (p := lang_path(clip_id, r.lang, r.key)).exists()}
 
 
 def estimate(seconds: float) -> float:
@@ -179,5 +228,5 @@ def estimate(seconds: float) -> float:
     return costs.cost_of(int((seconds or 60) * costs.TOKENS_PER_VIDEO_SECOND * 2 + 2_000), 2_500)
 
 
-__all__ = ["LANGUAGES", "chunks", "estimate", "existing", "fit", "get", "lang_path", "languages_for", "name",
-           "needs_translation"]
+__all__ = ["LANGUAGES", "chunks", "ensure_render", "estimate", "existing", "fit", "get", "lang_path", "languages_for",
+           "lock", "name", "needs_translation"]

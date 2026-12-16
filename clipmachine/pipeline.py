@@ -211,7 +211,7 @@ def transcribe_regions(audio: Path, regions: list[tuple[float, float]], wd: Path
 
 
 def _shingles(text: str, n: int = 3) -> set:
-    toks = re.findall(r"[a-z0-9']+", (text or "").lower())
+    toks = re.findall(r"[\w']+", (text or "").lower())  # any language
     return {" ".join(toks[i:i + n]) for i in range(max(0, len(toks) - n + 1))}
 
 
@@ -229,7 +229,7 @@ def mark_duplicates(niche_id: int, clip_ids: list[int], threshold: float = 0.6) 
         src_ids = [x.id for x in s.exec(select(Source).where(Source.niche_id == niche_id)).all()]
         older = s.exec(select(Clip).where(Clip.source_id.in_(src_ids), Clip.id.not_in(clip_ids),
                                           Clip.status.in_(("approved", "rendering", "rendered", "archived")))).all()
-        fresh = s.exec(select(Clip).where(Clip.id.in_(clip_ids))).all()
+        fresh = s.exec(select(Clip).where(Clip.id.in_(clip_ids), Clip.duplicate_of == None)).all()  # noqa: E711
         flagged = 0
         for c in fresh:
             best = max(older, key=lambda o: similarity(c.transcript, o.transcript), default=None)
@@ -458,7 +458,7 @@ def drop_variant_renders(clip_id: int) -> int:
     return n
 
 
-def render_clip(clip_id: int, variant: int = 0, lang: str = "") -> Path:
+def render_clip(clip_id: int, variant: int = 0, lang: str = "", translation: dict | None = None) -> Path:
     """Render a clip. variant > 0 renders the same clip with an alternative hook (A/B test) without touching
     the clip's status."""
     with session() as s:
@@ -471,12 +471,12 @@ def render_clip(clip_id: int, variant: int = 0, lang: str = "") -> Path:
     hooks = clip_hooks(clip)
     hook = hooks[variant] if 0 <= variant < len(hooks) else clip.hook
     emphasis = tuple(e.strip() for e in clip.emphasis.split(",") if e.strip())
-    lines: list = []
+    lines: list | None = None
     if lang:  # a translated version for pages in another language
         from . import translate
 
-        tr = translate.get(clip.id, lang)
-        hook = tr["hooks"][variant] if 0 <= variant < len(tr["hooks"]) else (tr["hooks"] or [hook])[0]
+        tr = translation or translate.get(clip.id, lang)
+        hook = tr["hooks"][variant] if 0 <= variant < len(tr["hooks"]) else (tr["hooks"] or [""])[0]
         emphasis, lines = tuple(tr["emphasis"]), [tuple(x) for x in tr["lines"]]
     side = bool(variant or lang)  # an extra version: the clip's own status and file stay as they are
     if not side:
@@ -499,13 +499,15 @@ def render_clip(clip_id: int, variant: int = 0, lang: str = "") -> Path:
         try:  # no transcript for this source yet (e.g. a Twitch community clip): transcribe just this piece
             words = whisper_transcribe(input_path, settings.whisper_model, settings.whisper_device)
             words = [w for w in words if w.end > clip.start - offset and w.start < clip.end - offset]
+            if words and not side:  # kept for translated versions (video timeline)
+                save_words([Word(w.start + offset, w.end + offset, w.text) for w in words], wd / f"clip{clip.id}_words.json")
         except RuntimeError as e:
             log.warning("rendering clip %s without captions: %s", clip.id, e)
 
     if lang:
         from .translate import lang_path
 
-        out = lang_path(clip.id, lang, variant)
+        out = lang_path(clip.id, lang, tr["key"], variant)
     else:
         out = variant_path(clip.id, variant)
     spec = RenderSpec(
@@ -514,7 +516,7 @@ def render_clip(clip_id: int, variant: int = 0, lang: str = "") -> Path:
         facecam_rect=creator.facecam_rect if creator else "", captions=clip.captions, tighten=clip.tighten,
         zoom=clip.zoom, caption_style=clip.caption_style or (niche.caption_style if niche else "karaoke"),
         emphasis=emphasis, watermark=niche.watermark if niche else "",
-        caption_lines=[(a - offset, b - offset, t) for a, b, t in lines],
+        caption_lines=None if lines is None else [(a - offset, b - offset, t) for a, b, t in lines],
     )
     render(spec)
     if side:
@@ -524,7 +526,10 @@ def render_clip(clip_id: int, variant: int = 0, lang: str = "") -> Path:
     clip.render_path, clip.status = str(out), "rendered"
     _save(clip)
     for old in settings.renders_dir.glob(f"clip_{clip.id}_*.*"):  # A/B + translated versions: re-rendered on demand
-        old.unlink(missing_ok=True)
+        try:
+            old.unlink()
+        except OSError:
+            pass  # open somewhere (uploading): cleanup removes it later
     if src.kind == "capture":
         from . import notify
 
@@ -598,10 +603,10 @@ def publish_post(post_id: int) -> str:
     from . import translate
 
     if translate.needs_translation(account.language):  # this page speaks another language
-        tr = translate.get(clip.id, account.language)
-        vpath = translate.lang_path(clip.id, account.language, variant)
-        if not vpath.exists():
-            render_clip(clip.id, variant, lang=account.language)
+        try:
+            tr, vpath = translate.ensure_render(clip.id, account.language, variant)
+        except costs.BudgetExceeded:
+            return _defer_to_tomorrow(post, account, "Daily AI cap reached before translating this clip")
         clip = clip.model_copy(update={
             "render_path": str(vpath), "hook": tr["hooks"][variant] if variant < len(tr["hooks"]) else clip.hook,
             "title": tr["title"], "caption_text": tr["caption"], "context_note": tr["context_note"]})
@@ -646,19 +651,24 @@ def _guarded(post: Post, publish):
 
 def _defer_if_capped(post: Post, account: Account) -> bool:
     """Over today's limit: move the post to this page's next free slot (tomorrow or later), don't drop it."""
+    if posted_today(account.id) < account.daily_cap:
+        return False
+    _defer_to_tomorrow(post, account, f"Daily limit of {account.daily_cap} reached")
+    return True
+
+
+def _defer_to_tomorrow(post: Post, account: Account, why: str) -> str:
     from datetime import datetime, timezone
 
     from .schedule import local_label, next_slot
 
-    if posted_today(account.id) < account.daily_cap:
-        return False
     tomorrow = (datetime.now().astimezone() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     when = next_slot(account.id, account.daily_cap, after=tomorrow.astimezone(timezone.utc))
     post.status, post.scheduled_at = "queued", when
-    post.error = f"Daily limit of {account.daily_cap} reached: moved to {local_label(when)}"
+    post.error = f"{why}: moved to {local_label(when)}"
     _save(post)
     enqueue("publish_post", post.id, run_after=when, requeue=True)
-    return True
+    return "deferred"
 
 
 def _publish_carousel_post(post: Post, account: Account) -> str:
