@@ -391,6 +391,8 @@ async def edit_niche(request: Request, niche_id: int):
         for k in ("name", "description", "style_prompt", "keywords", "default_hashtags"):
             if k in f:
                 setattr(n, k, f[k])
+        if "tighten_present" in f:
+            n.tighten_pauses = f.get("tighten_pauses") == "on"
         s.add(n)
         s.commit()
     return _back(request)
@@ -627,6 +629,7 @@ async def update_clip(request: Request, clip_id: int):
             c.crop_x = float(f["crop_x"] or 0.5)
         if "captions_present" in f:
             c.captions = f.get("captions") == "on"
+            c.tighten = f.get("tighten") == "on"
         if action == "approve":
             c.status = "approved"
         elif action == "reject":

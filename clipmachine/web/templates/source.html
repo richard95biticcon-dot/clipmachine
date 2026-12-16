@@ -75,6 +75,7 @@
           <label>Hashtags <input name="hashtags" value="{{ c.hashtags }}"></label>
           <input type="hidden" name="captions_present" value="1">
           <label class="inline"><input type="checkbox" name="captions" {% if c.captions %}checked{% endif %}> burn-in captions</label>
+          <label class="inline"><input type="checkbox" name="tighten" {% if c.tighten %}checked{% endif %}> tighten pauses (jump cuts)</label>
           <div class="row"><button class="sm ghost" name="action" value="save">Save</button>
             {% if c.status in ('rendered','failed') %}<button class="sm" name="action" value="rerender">Save & re-render</button>{% endif %}</div>
         </form>

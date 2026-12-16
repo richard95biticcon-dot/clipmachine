@@ -103,6 +103,17 @@ AI cap), auto-approve clips scoring at or above your threshold (max per video), 
 them to the niche's direct-posting pages through the day. Also: **Analyze all new** (with total price) on the niche
 page and **Approve all ≥ score** on a video page. Two analyses/renders run in parallel (`CM_WORKERS=2`).
 
+## Quality and speed features
+
+- **Smart auto-crop** (layout `auto`, the default): finds the speaker's face in ~12 frames (OpenCV, free, on your
+  computer) and centers the vertical crop on them; two people far apart or no face → blurred-background layout.
+- **Tighten pauses** (jump cuts): cuts dead air between sentences, captions follow. Per niche (Niche playbook) or per clip.
+- **Fast mode for long videos**: a 3–8 h stream without captions only gets its hottest ~40 minutes transcribed
+  (loud moments, YouTube most-replayed, Twitch viewer clips) instead of all of it.
+- **⚙ Settings page**: every key and option from `.env`, edited in the app (restart to apply).
+- **📈 Results**: views refresh every 3 hours (YouTube, Instagram), estimated campaign earnings per post and per month.
+- **💾 Cleanup**: old downloads, audio and renders of posted clips are deleted after `CM_KEEP_DAYS` days.
+
 ## Live clipping
 
 Clip moments *while the stream is still live*, minutes after they happen.

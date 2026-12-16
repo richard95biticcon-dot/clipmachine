@@ -127,3 +127,16 @@ def test_settings_page(tmp_path, monkeypatch):
     vals = st.current(env)
     assert vals["ANTHROPIC_API_KEY"] == "sk-ant-secret9999"  # blank secret = keep
     assert vals["CM_WHISPER_MODEL"] == "base" and vals["CM_REGION"] == "GB"
+
+
+def test_tighten_pauses(sample_video, tmp_path):
+    from clipmachine.render import RenderSpec, probe, remap_words, render, speech_segments
+
+    words = [Word(1.0, 1.4, "first"), Word(1.5, 1.9, "part"), Word(5.0, 5.4, "after"), Word(5.5, 5.9, "gap")]
+    segs = speech_segments([Word(w.start - 0.5, w.end - 0.5, w.text) for w in words], 7.0)
+    assert len(segs) == 2 and segs[0][0] == 0.0
+    moved = remap_words([Word(w.start - 0.5, w.end - 0.5, w.text) for w in words], segs)
+    assert [w.text for w in moved] == ["first", "part", "after", "gap"] and moved[2].start < 2.0  # captions follow the cut
+    spec = RenderSpec(sample_video, tmp_path / "t.mp4", 0.5, 7.5, words, hook="h", layout="blur", tighten=True)
+    render(spec)
+    assert float(probe(tmp_path / "t.mp4")["format"]["duration"]) < 4.5 and "tightened" in spec.note

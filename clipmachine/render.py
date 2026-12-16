@@ -36,6 +36,7 @@ class RenderSpec:
     facecam_rect: str = ""  # "x,y,w,h" fractions of the source frame
     size: tuple[int, int] = (W, H)  # (1080, 1350) for 4:5 carousel slides
     captions: bool = True
+    tighten: bool = False  # cut pauses between sentences (jump cuts); needs word timings
     font: str = ""
     highlight_bgr: str = "00E5FF"  # ASS colours are BGR: this is a warm yellow
     note: str = ""  # filled by render(): why the auto layout chose what it chose
@@ -130,13 +131,14 @@ def _parse_rect(rect: str) -> tuple[float, float, float, float] | None:
     return x, y, w, h
 
 
-def video_filter(layout: str, crop_x: float = 0.5, facecam_rect: str = "", size: tuple[int, int] = (W, H)) -> str:
+def video_filter(layout: str, crop_x: float = 0.5, facecam_rect: str = "", size: tuple[int, int] = (W, H),
+                 src: str = "[0:v]") -> str:
     W, H = size  # noqa: N806 - local frame size
     stack_top = int(H * STACK_TOP_RATIO)
     crop_x = min(1.0, max(0.0, crop_x))
     if layout == "crop":
         return (
-            f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"{src}scale={W}:{H}:force_original_aspect_ratio=increase,"
             f"crop={W}:{H}:(iw-ow)*{crop_x:.3f}:(ih-oh)/2,setsar=1[v0]"
         )
     if layout == "stack":
@@ -145,7 +147,7 @@ def video_filter(layout: str, crop_x: float = 0.5, facecam_rect: str = "", size:
             fx, fy, fw, fh = rect
             bot_h = H - stack_top
             return (
-                "[0:v]split=2[a][b];"
+                f"{src}split=2[a][b];"
                 f"[a]crop=iw*{fw}:ih*{fh}:iw*{fx}:ih*{fy},"
                 f"scale={W}:{stack_top}:force_original_aspect_ratio=increase,crop={W}:{stack_top}[top];"
                 f"[b]scale=-2:{bot_h},crop={W}:{bot_h}:(iw-{W})/2:0[bot];"
@@ -154,11 +156,37 @@ def video_filter(layout: str, crop_x: float = 0.5, facecam_rect: str = "", size:
         log.warning("stack layout without a valid facecam rect, falling back to blur")
     # blur (default)
     return (
-        "[0:v]split=2[a][b];"
+        f"{src}split=2[a][b];"
         f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=28:2,eq=brightness=-0.10[bg];"
         f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
         f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{int(H * 0.057)},setsar=1[v0]"
     )
+
+
+def speech_segments(words: list[Word], duration: float, max_gap: float = 0.35, pad: float = 0.08) -> list[tuple[float, float]]:
+    """Kept ranges for 'tighten pauses': speech with pauses longer than max_gap cut out (clip-relative times)."""
+    spans: list[list[float]] = []
+    for w in sorted(words, key=lambda w: w.start):
+        a, b = max(0.0, w.start - pad), min(duration, w.end + pad)
+        if spans and a - spans[-1][1] <= max_gap:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    if spans:
+        spans[0][0] = 0.0 if spans[0][0] < 0.6 else spans[0][0]  # keep a natural start
+        spans[-1][1] = duration if duration - spans[-1][1] < 0.8 else min(duration, spans[-1][1] + 0.3)  # let the last word land
+    return [(a, b) for a, b in spans if b - a > 0.05]
+
+
+def remap_words(words: list[Word], segments: list[tuple[float, float]]) -> list[Word]:
+    out, removed, prev_end = [], 0.0, 0.0
+    for a, b in segments:
+        removed += a - prev_end
+        for w in words:
+            if a - 1e-6 <= w.start < b:
+                out.append(Word(w.start - removed, min(w.end, b) - removed, w.text))
+        prev_end = b
+    return out
 
 
 def render(spec: RenderSpec) -> Path:
@@ -176,9 +204,19 @@ def render(spec: RenderSpec) -> Path:
         for w in spec.words
         if w.end > spec.start and w.start < spec.end
     ]
+    segments: list[tuple[float, float]] = []
+    if spec.tighten and rel_words and has_audio(spec.input_path):
+        segments = speech_segments(rel_words, duration)
+        cut = duration - sum(b - a for a, b in segments)
+        if cut < 0.4 or not segments:
+            segments = []  # not worth it
+        else:
+            rel_words = remap_words(rel_words, segments)
+            spec.note = (spec.note + "; " if spec.note else "") + f"tightened: cut {cut:.1f}s of pauses"
+    out_duration = sum(b - a for a, b in segments) if segments else duration
     ass = build_ass(
         rel_words if spec.captions else [],
-        duration,
+        out_duration,
         spec.hook,
         spec.layout,
         spec.font or settings.caption_font,
@@ -187,14 +225,29 @@ def render(spec: RenderSpec) -> Path:
     )
     ass_path.write_text(ass, encoding="utf-8")
 
-    graph = video_filter(spec.layout, spec.crop_x, spec.facecam_rect, spec.size) + f";[v0]ass={ass_path.name}[v]"
+    loudnorm = "loudnorm=I=-14:TP=-1.5:LRA=11"
+    if segments:
+        parts = "".join(
+            f"[0:v]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}];"
+            f"[0:a]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[a{i}];"
+            for i, (a, b) in enumerate(segments))
+        joined = "".join(f"[v{i}][a{i}]" for i in range(len(segments)))
+        graph = (parts + f"{joined}concat=n={len(segments)}:v=1:a=1[vc][ac];"
+                 + video_filter(spec.layout, spec.crop_x, spec.facecam_rect, spec.size, src="[vc]")
+                 + f";[v0]ass={ass_path.name}[v];[ac]{loudnorm}[aout]")
+        maps = ["-map", "[v]", "-map", "[aout]"]
+        audio_filter: list[str] = []
+    else:
+        graph = video_filter(spec.layout, spec.crop_x, spec.facecam_rect, spec.size) + f";[v0]ass={ass_path.name}[v]"
+        maps = ["-map", "[v]", "-map", "0:a?"]
+        audio_filter = ["-af", loudnorm]
     cmd = [
         "ffmpeg", "-y", "-v", "error",
         "-ss", f"{spec.start:.3f}", "-t", f"{duration:.3f}", "-i", str(spec.input_path.resolve()),
         "-filter_complex", graph,
-        "-map", "[v]", "-map", "0:a?",
+        *maps,
         "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-        "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
+        *audio_filter,
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
         "-movflags", "+faststart",
         str(spec.output_path.resolve()),
@@ -203,8 +256,15 @@ def render(spec: RenderSpec) -> Path:
     proc = subprocess.run(cmd, cwd=ass_path.parent, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {proc.stderr.strip()[-1500:]}")
-    thumbnail(spec.output_path, spec.output_path.with_suffix(".jpg"), at=min(1.5, duration / 2))
+    thumbnail(spec.output_path, spec.output_path.with_suffix(".jpg"), at=min(1.5, out_duration / 2))
     return spec.output_path
+
+
+def has_audio(path: Path) -> bool:
+    try:
+        return any(st.get("codec_type") == "audio" for st in probe(path).get("streams", []))
+    except Exception:
+        return False
 
 
 def thumbnail(video: Path, out: Path, at: float = 1.0) -> Path:

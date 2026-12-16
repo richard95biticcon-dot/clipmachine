@@ -47,6 +47,7 @@ class Niche(SQLModel, table=True):
     auto_per_source: int = 3  # max clips approved per video
     auto_daily_analyses: int = 10  # max videos analyzed per day by autopilot
     auto_publish: bool = False  # schedule approved clips to this niche's direct-posting pages
+    tighten_pauses: bool = False  # jump-cut pauses out of clips (great for podcasts, can hurt comedic timing)
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -136,6 +137,7 @@ class Clip(SQLModel, table=True):
     layout: str = "auto"
     crop_x: float = 0.5  # horizontal focus for "crop" layout, 0..1
     captions: bool = True
+    tighten: bool = False  # cut pauses (jump cuts) when rendering
     caption_text: str = ""  # post caption / description
     hashtags: str = ""
     # suggested -> approved -> rendering -> rendered | rejected | failed

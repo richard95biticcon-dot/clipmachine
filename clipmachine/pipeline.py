@@ -278,6 +278,7 @@ def analyze_capture(src: Source, niche: Optional[Niche], creator: Optional[Creat
         clip = Clip(source_id=src.id, start=c.start, end=c.end, title=c.title, hook=c.hook, reason=c.reason,
                     context_note=c.context_note, transcript=c.transcript, score=c.score, origin="live",
                     layout=creator.default_layout if creator else "auto", caption_text=c.caption,
+                tighten=bool(niche and niche.tighten_pauses),
                     hashtags=" ".join(dict.fromkeys(c.hashtags + default_tags.split())))
     else:
         start, end = max(0.0, trig - 25), min(duration, trig + 15)
@@ -333,7 +334,7 @@ def render_clip(clip_id: int) -> Path:
     spec = RenderSpec(
         input_path=input_path, output_path=out, start=clip.start - offset, end=clip.end - offset, words=words,
         hook=clip.hook, layout=clip.layout, crop_x=clip.crop_x,
-        facecam_rect=creator.facecam_rect if creator else "", captions=clip.captions,
+        facecam_rect=creator.facecam_rect if creator else "", captions=clip.captions, tighten=clip.tighten,
     )
     render(spec)
     if clip.layout == "auto":

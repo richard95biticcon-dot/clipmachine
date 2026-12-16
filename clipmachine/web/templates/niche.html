@@ -219,6 +219,8 @@
       <label>Keywords <input name="keywords" value="{{ niche.keywords }}"></label>
       <label>Default hashtags <input name="default_hashtags" value="{{ niche.default_hashtags }}"></label>
       <label>What performs (sent to clip-picker) <textarea name="style_prompt" rows="8">{{ niche.style_prompt }}</textarea></label>
+      <input type="hidden" name="tighten_present" value="1">
+      <label class="inline"><input type="checkbox" name="tighten_pauses" {% if niche.tighten_pauses %}checked{% endif %}> Tighten pauses on new clips (jump cuts: great for podcasts)</label>
       <button class="sm">Save</button>
     </form>
   </details>
