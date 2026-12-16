@@ -10,6 +10,7 @@ Captions are word-by-word "karaoke" (active word highlighted), the hook sits on 
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,10 @@ class RenderSpec:
     size: tuple[int, int] = (W, H)  # (1080, 1350) for 4:5 carousel slides
     captions: bool = True
     tighten: bool = False  # cut pauses between sentences (jump cuts); needs word timings
+    zoom: bool = False  # punch-in: alternate ~10% closer framing at each sentence / cut
+    caption_style: str = "karaoke"  # see CAPTION_STYLES
+    emphasis: tuple = ()  # key words for the "keywords" / "pop" styles
+    watermark: str = ""  # e.g. your @handle, small in a corner
     font: str = ""
     highlight_bgr: str = "00E5FF"  # ASS colours are BGR: this is a warm yellow
     note: str = ""  # filled by render(): why the auto layout chose what it chose
@@ -74,14 +79,31 @@ def group_words(words: list[Word], max_words: int = 3, max_chars: int = 18, max_
     return groups
 
 
+CAPTION_STYLES = {
+    "karaoke": "Karaoke: 3 words, the spoken word lights up",
+    "pop": "Pop: one big word at a time, pops in",
+    "keywords": "Keywords: key words in color and bigger",
+    "clean": "Clean: calm lines, no effects",
+}
+EMPHASIS_BGR = "7FFF00"  # ASS is BGR: a bright green for key words
+_NUMBERISH = re.compile(r"^[$€£]?\d[\d,.]*[%kKmMbB]?$|^\$")
+
+
+def _is_emphasis(word: str, emphasis: set[str]) -> bool:
+    w = re.sub(r"[^\w$%']", "", word).lower()
+    return bool(w) and (w in emphasis or bool(_NUMBERISH.match(w)))
+
+
 def build_ass(words: list[Word], duration: float, hook: str, layout: str, font: str, highlight_bgr: str,
-              size: tuple[int, int] = (W, H)) -> str:
+              size: tuple[int, int] = (W, H), style: str = "karaoke", emphasis: tuple[str, ...] = (),
+              watermark: str = "") -> str:
     w, h = size
     # Vertical placement: under the video for blur, at the seam for stack, lower third for crop.
     stack_top = int(h * STACK_TOP_RATIO)
     cap_margin = {"blur": int(h * 0.27), "stack": h - stack_top - 110, "crop": int(h * 0.22)}.get(layout, int(h * 0.27))
     hook_size = 60 if layout == "stack" else 72
     hook_margin = int(h * 0.078)
+    cap_size = {"pop": 104, "clean": 66}.get(style, 84)
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -91,19 +113,43 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,7,3,2,60,60,{cap_margin},1
+Style: Cap,{font},{cap_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,{5 if style == "clean" else 7},3,2,60,60,{cap_margin},1
 Style: Hook,{font},{hook_size},&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,16,0,8,90,90,{hook_margin},1
+Style: Mark,{font},38,&H66FFFFFF,&H66FFFFFF,&H99000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,7,40,40,{int(h * 0.025)},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    emph = {e.lower().strip() for e in emphasis if e.strip()}
     lines: list[str] = []
     if hook.strip():
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(duration)},Hook,,0,0,0,,{_esc(hook.strip())}")
-    for group in group_words(words):
+    if watermark.strip():
+        lines.append(f"Dialogue: 2,{_ass_time(0)},{_ass_time(duration)},Mark,,0,0,0,,{_esc(watermark.strip())}")
+
+    def key(word: str, text: str, scale: int = 115) -> str:
+        return f"{{\\c&H00{EMPHASIS_BGR}&\\fscx{scale}\\fscy{scale}}}{text}{{\\r}}" if _is_emphasis(word, emph) else text
+
+    if style == "pop":
+        for i, wd in enumerate(words):
+            t1 = words[i + 1].start if i + 1 < len(words) and words[i + 1].start - wd.end < 0.6 else wd.end + 0.15
+            if t1 <= wd.start:
+                continue
+            text = _esc(wd.text.upper())
+            text = key(wd.text, text, 100) if _is_emphasis(wd.text, emph) else text
+            lines.append(f"Dialogue: 0,{_ass_time(wd.start)},{_ass_time(t1)},Cap,,0,0,0,,"
+                         f"{{\\fscx70\\fscy70\\t(0,90,\\fscx100\\fscy100)}}{text}")
+        return header + "\n".join(lines) + "\n"
+
+    groups = group_words(words, max_words=5, max_chars=30) if style == "clean" else group_words(words)
+    for group in groups:
         g_end = group[-1].end
-        for i, w in enumerate(group):
-            t0 = w.start
+        if style in ("clean", "keywords"):  # whole line at once, no word-by-word highlight
+            text = " ".join(key(x.text, _esc(x.text if style == "clean" else x.text.upper())) for x in group)
+            lines.append(f"Dialogue: 0,{_ass_time(group[0].start)},{_ass_time(g_end)},Cap,,0,0,0,,{text}")
+            continue
+        for i, wd in enumerate(group):
+            t0 = wd.start
             t1 = group[i + 1].start if i + 1 < len(group) else g_end
             if t1 <= t0:
                 continue
@@ -116,6 +162,30 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     parts.append(word)
             lines.append(f"Dialogue: 0,{_ass_time(t0)},{_ass_time(t1)},Cap,,0,0,0,,{' '.join(parts)}")
     return header + "\n".join(lines) + "\n"
+
+
+def zoom_filter(boundaries: list[float], duration: float, size: tuple[int, int], amount: float = 0.1,
+                src: str = "[v0]", out: str = "[vz]") -> str:
+    """Punch-in: alternate between normal and ~10% closer framing at each sentence / cut."""
+    w, h = size
+    edges = [0.0] + [b for b in boundaries if 0.3 < b < duration - 0.3] + [duration]
+    terms = [f"between(t,{a:.3f},{b:.3f})" for i, (a, b) in enumerate(zip(edges, edges[1:])) if i % 2 == 1][:60]
+    if not terms:
+        return f"{src}null{out}"
+    z = f"(1+{amount}*({'+'.join(terms)}))"
+    return (f"{src}scale=w='trunc(iw*{z}/2)*2':h='trunc(ih*{z}/2)*2':eval=frame,"
+            f"crop={w}:{h}:(iw-{w})/2:(ih-{h})*0.4,setsar=1{out}")
+
+
+def sentence_breaks(words: list[Word], min_len: float = 1.8) -> list[float]:
+    """Times between sentences (punctuation or a pause), at least min_len seconds apart."""
+    out, last = [], 0.0
+    for a, b in zip(words, words[1:]):
+        if (a.text[-1:] in ".?!" or b.start - a.end > 0.45) and b.start - last >= min_len:
+            t = (a.end + b.start) / 2
+            out.append(t)
+            last = t
+    return out
 
 
 # --- ffmpeg filter graphs ------------------------------------------------------
@@ -222,7 +292,22 @@ def render(spec: RenderSpec) -> Path:
         spec.font or settings.caption_font,
         spec.highlight_bgr,
         spec.size,
+        style=spec.caption_style,
+        emphasis=tuple(spec.emphasis),
+        watermark=spec.watermark,
     )
+    zoom = ""
+    if spec.zoom and spec.layout != "stack":
+        if segments:  # jump cuts: zoom changes exactly at each cut
+            cuts, acc = [], 0.0
+            for a, b in segments[:-1]:
+                acc += b - a
+                cuts.append(acc)
+        else:
+            cuts = sentence_breaks(rel_words)
+        zoom = ";" + zoom_filter(cuts, out_duration, spec.size)
+        if zoom == ";[v0]null[vz]":
+            zoom = ""
     ass_path.write_text(ass, encoding="utf-8")
 
     loudnorm = "loudnorm=I=-14:TP=-1.5:LRA=11"
@@ -234,11 +319,12 @@ def render(spec: RenderSpec) -> Path:
         joined = "".join(f"[v{i}][a{i}]" for i in range(len(segments)))
         graph = (parts + f"{joined}concat=n={len(segments)}:v=1:a=1[vc][ac];"
                  + video_filter(spec.layout, spec.crop_x, spec.facecam_rect, spec.size, src="[vc]")
-                 + f";[v0]ass={ass_path.name}[v];[ac]{loudnorm}[aout]")
+                 + zoom + f";{'[vz]' if zoom else '[v0]'}ass={ass_path.name}[v];[ac]{loudnorm}[aout]")
         maps = ["-map", "[v]", "-map", "[aout]"]
         audio_filter: list[str] = []
     else:
-        graph = video_filter(spec.layout, spec.crop_x, spec.facecam_rect, spec.size) + f";[v0]ass={ass_path.name}[v]"
+        graph = (video_filter(spec.layout, spec.crop_x, spec.facecam_rect, spec.size) + zoom
+                 + f";{'[vz]' if zoom else '[v0]'}ass={ass_path.name}[v]")
         maps = ["-map", "[v]", "-map", "0:a?"]
         audio_filter = ["-af", loudnorm]
     cmd = [

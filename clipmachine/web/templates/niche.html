@@ -221,6 +221,9 @@
       <label>What performs (sent to clip-picker) <textarea name="style_prompt" rows="8">{{ niche.style_prompt }}</textarea></label>
       <input type="hidden" name="tighten_present" value="1">
       <label class="inline"><input type="checkbox" name="tighten_pauses" {% if niche.tighten_pauses %}checked{% endif %}> Tighten pauses on new clips (jump cuts: great for podcasts)</label>
+      <label class="inline"><input type="checkbox" name="punch_in" {% if niche.punch_in %}checked{% endif %}> Punch-in zooms on new clips (alternate framing each sentence)</label>
+      <label>Caption style <select name="caption_style">{% for k, v in CAPTION_STYLES.items() %}<option value="{{ k }}" {% if niche.caption_style == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+      <label>Watermark (small text on every clip) <input name="watermark" value="{{ niche.watermark }}" placeholder="@yourpage"></label>
       <button class="sm">Save</button>
     </form>
   </details>

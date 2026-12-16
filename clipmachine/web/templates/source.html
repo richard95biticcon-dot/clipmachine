@@ -59,6 +59,7 @@
         <button class="sm ghost" onclick="preview({{ c.start }}, {{ c.end }})">▶ Preview</button>
       </div>
       {% if c.hook %}<div class="hook">"{{ c.hook }}"</div>{% endif %}
+      {% if c.alt_hooks %}<div class="small muted">A/B: {% for h in c.alt_hooks.splitlines() if h.strip() %}"{{ h }}"{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
       {% if c.status == 'rendered' and c.render_path %}
       <details class="small" open><summary class="muted">Rendered clip</summary>
         <video class="rendered" src="{{ media_url(c.render_path) }}" poster="{{ media_url(c.render_path[:-4] ~ '.jpg') }}" controls preload="none"></video></details>
@@ -80,6 +81,10 @@
           <input type="hidden" name="captions_present" value="1">
           <label class="inline"><input type="checkbox" name="captions" {% if c.captions %}checked{% endif %}> burn-in captions</label>
           <label class="inline"><input type="checkbox" name="tighten" {% if c.tighten %}checked{% endif %}> tighten pauses (jump cuts)</label>
+          <label class="inline"><input type="checkbox" name="zoom" {% if c.zoom %}checked{% endif %}> punch-in zooms</label>
+          <label>Caption style <select name="caption_style"><option value="">niche default</option>{% for k, v in CAPTION_STYLES.items() %}<option value="{{ k }}" {% if c.caption_style == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+          <label>Key words to color (comma-separated) <input name="emphasis" value="{{ c.emphasis }}"></label>
+          <label>A/B hooks (one per line: other pages get these) <textarea name="alt_hooks" rows="2">{{ c.alt_hooks }}</textarea></label>
           <div class="row"><button class="sm ghost" name="action" value="save">Save</button>
             {% if c.status in ('rendered','failed','archived') %}<button class="sm" name="action" value="rerender">Save & re-render</button>{% endif %}</div>
         </form>

@@ -61,6 +61,8 @@ SECTIONS: list[tuple[str, list[Field]]] = [
         Field("CM_MAX_CLIP_SECONDS", "Longest clip (s)", "Facebook Reels max 90", kind="number"),
         Field("CM_CANDIDATES_PER_SOURCE", "Clip ideas per video", "", kind="number"),
         Field("CM_KEEP_DAYS", "Delete work files after (days)", "downloads, audio and old renders; posted links are kept", kind="number"),
+        Field("CM_WATCH_FOLDER", "Watch folder (your own videos)", r"e.g. C:\Users\you\Videos\Clip Machine: new videos are analyzed automatically"),
+        Field("CM_WATCH_NICHE", "Watch folder niche", "niche name or number (default: your first niche)"),
         Field("CM_YTDLP_COOKIES_FROM_BROWSER", "YouTube sign-in from browser",
               "only if YouTube says 'confirm you're not a bot'", choices=("", "firefox", "edge", "chrome")),
     ]),

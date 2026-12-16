@@ -102,20 +102,24 @@ def direct_accounts(niche_id: int) -> list[Account]:
     return [a for a in accounts if a.publisher in DIRECT and ready(a)]
 
 
-def schedule_clip(clip_id: int, accounts: list[Account], auto: bool = True, trial: bool = False) -> list[Post]:
-    """One post per account at that account's next free slot."""
+def schedule_clip(clip_id: int, accounts: list[Account], auto: bool = True, trial: bool = False,
+                  ab: bool = True) -> list[Post]:
+    """One post per account at that account's next free slot. With ab=True and alternative hooks available, the
+    pages get different hooks (A/B test) so the winner can be learned from views."""
+    from .pipeline import clip_hooks
     from .schedule import next_slot
 
     with session() as s:
         clip = s.get(Clip, clip_id)
+    n_hooks = len(clip_hooks(clip)) if ab else 1
     posts = []
-    for a in accounts:
+    for i, a in enumerate(accounts):
         if a.publisher == "meta_facebook" and clip.duration > 90:
             continue  # Facebook Reels max 90 s
         when = next_slot(a.id, a.daily_cap)
         with session() as s:
             p = Post(clip_id=clip_id, account_id=a.id, scheduled_at=when, auto=auto,
-                     trial=trial and a.platform == "instagram")
+                     trial=trial and a.platform == "instagram", hook_variant=i % n_hooks if n_hooks > 1 else 0)
             s.add(p)
             s.commit()
             s.refresh(p)

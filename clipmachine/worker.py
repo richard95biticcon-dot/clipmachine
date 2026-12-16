@@ -158,11 +158,22 @@ _last_stats = [0.0]
 _last_cleanup = [0.0]
 
 
+_last_watch = [0.0]
+
+
 def run_periodic() -> None:
-    """Every 3 h refresh post views; once a day clean old working files."""
+    """Every 2 min check the watch folder; every 3 h refresh post views; once a day clean old working files."""
     import time as _t
 
     now = _t.time()
+    if now - _last_watch[0] > 120:
+        _last_watch[0] = now
+        try:
+            from .watchfolder import scan
+
+            scan()
+        except Exception:
+            log.exception("watch folder scan failed")
     if now - _last_stats[0] > 3 * 3600:
         _last_stats[0] = now
         try:

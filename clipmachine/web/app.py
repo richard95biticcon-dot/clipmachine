@@ -124,7 +124,10 @@ def _local(d) -> str:
     return local_label(d)
 
 
-templates.env.globals.update(carousel_hint=_carousel_hint, media_url=_media_url, account_ready=_ready)
+from ..render import CAPTION_STYLES  # noqa: E402
+
+templates.env.globals.update(carousel_hint=_carousel_hint, media_url=_media_url, account_ready=_ready,
+                             CAPTION_STYLES=CAPTION_STYLES)
 templates.env.filters["local"] = _local
 templates.env.globals.update(RIGHTS=RIGHTS, RIGHTS_ALL=RIGHTS_ALL, LAYOUTS=LAYOUTS, PUBLISHERS=PUBLISHERS,
                              PUBLISH_PLATFORMS=PUBLISH_PLATFORMS, PRESETS=PRESETS)
@@ -231,7 +234,7 @@ def _results_context() -> dict:
     with session() as s:
         accounts = {a.id: a for a in s.exec(select(Account)).all()}
         clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_([p.clip_id for p in res["top"]]))).all()}
-    return {"results": res, "top_accounts": accounts, "top_clips": clips,
+    return {"results": res, "top_accounts": accounts, "top_clips": clips, "hook_tests": stats.hook_tests(),
             "disk": housekeeping.human(housekeeping.disk_usage()), "keep_days": housekeeping.keep_days()}
 
 
@@ -436,6 +439,10 @@ async def edit_niche(request: Request, niche_id: int):
                 setattr(n, k, f[k])
         if "tighten_present" in f:
             n.tighten_pauses = f.get("tighten_pauses") == "on"
+            n.punch_in = f.get("punch_in") == "on"
+        for k in ("caption_style", "watermark"):
+            if k in f:
+                setattr(n, k, f[k])
         s.add(n)
         s.commit()
     return _back(request)
@@ -681,7 +688,8 @@ async def update_clip(request: Request, clip_id: int):
     action = f.get("action", "save")
     with session() as s:
         c = s.get(Clip, clip_id)
-        for k in ("title", "hook", "context_note", "caption_text", "hashtags", "layout"):
+        for k in ("title", "hook", "context_note", "caption_text", "hashtags", "layout", "caption_style", "emphasis",
+                  "alt_hooks"):
             if k in f:
                 setattr(c, k, f[k])
         if f.get("start"):
@@ -693,6 +701,7 @@ async def update_clip(request: Request, clip_id: int):
         if "captions_present" in f:
             c.captions = f.get("captions") == "on"
             c.tighten = f.get("tighten") == "on"
+            c.zoom = f.get("zoom") == "on"
         if action == "approve":
             c.status = "approved"
         elif action == "reject":
@@ -740,18 +749,25 @@ def _parse_when(when: str):
     return (d if d.tzinfo else d.astimezone()).astimezone(timezone.utc)
 
 
-def _create_posts(account_ids: list[int], when, clip_id: int = 0, carousel_id: int | None = None, trial: bool = False) -> int:
+def _create_posts(account_ids: list[int], when, clip_id: int = 0, carousel_id: int | None = None, trial: bool = False,
+                  ab: bool = False) -> int:
+    from ..pipeline import clip_hooks
     from ..schedule import next_slot
 
+    n_hooks = 1
+    if ab and clip_id:
+        with session() as s:
+            clip = s.get(Clip, clip_id)
+        n_hooks = len(clip_hooks(clip)) if clip else 1
     made = 0
-    for aid in account_ids:
+    for i, aid in enumerate(account_ids):
         with session() as s:
             a = s.get(Account, aid)
             if a is None:
                 continue
             run_after = next_slot(a.id, a.daily_cap) if when == "auto" else when
             p = Post(clip_id=clip_id, carousel_id=carousel_id, account_id=aid, scheduled_at=run_after,
-                     trial=trial and a.platform == "instagram")
+                     trial=trial and a.platform == "instagram", hook_variant=i % n_hooks if n_hooks > 1 else 0)
             s.add(p)
             s.commit()
             s.refresh(p)
@@ -767,7 +783,7 @@ async def publish_clip(request: Request, clip_id: int):
     if not account_ids:
         return RedirectResponse(f"/queue?err=Pick+at+least+one+account#clip{clip_id}", status_code=303)
     n = _create_posts(account_ids, _parse_when(str(form.get("when") or "")), clip_id=clip_id,
-                      trial=form.get("trial") == "on")
+                      trial=form.get("trial") == "on", ab=form.get("ab") == "on")
     return RedirectResponse(f"/queue?ok={n}+post(s)+scheduled#clip{clip_id}", status_code=303)
 
 
@@ -797,7 +813,7 @@ async def auto_schedule_all(request: Request):
     made = 0
     for c in clips:
         if c.id not in posted_ids:
-            made += len(schedule_clip(c.id, accounts, auto=False, trial=form.get("trial") == "on"))
+            made += len(schedule_clip(c.id, accounts, auto=False, trial=form.get("trial") == "on", ab=form.get("ab") == "on"))
     return RedirectResponse(f"/queue?ok={made}+post(s)+spread+across+your+pages", status_code=303)
 
 

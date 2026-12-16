@@ -218,13 +218,16 @@ def niche_winners(niche_id: int, limit: int = 5) -> str:
             return ""
         clips = {c.id: c for c in s.exec(select(Clip).where(Clip.source_id.in_(src_ids))).all()}
         posts = s.exec(select(Post).where(Post.clip_id.in_(list(clips)), Post.views > 0)).all()
-    best: dict[int, int] = {}
+    best: dict[int, Post] = {}
     for p in posts:
-        best[p.clip_id] = max(best.get(p.clip_id, 0), p.views)
+        if p.clip_id not in best or p.views > best[p.clip_id].views:
+            best[p.clip_id] = p
     lines = []
-    for cid, views in sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:limit]:
+    for cid, p in sorted(best.items(), key=lambda kv: kv[1].views, reverse=True)[:limit]:
         c = clips[cid]
-        lines.append(f"- {views:,} views · {int(c.duration)}s · title \"{c.title}\" · hook \"{c.hook}\"")
+        hooks = clip_hooks(c)
+        hook = hooks[p.hook_variant] if p.hook_variant < len(hooks) else c.hook  # the hook that actually won
+        lines.append(f"- {p.views:,} views · {int(c.duration)}s · title \"{c.title}\" · hook \"{hook}\"")
     return "\n".join(lines)
 
 
@@ -342,7 +345,8 @@ def analyze_capture(src: Source, niche: Optional[Niche], creator: Optional[Creat
         clip = Clip(source_id=src.id, start=c.start, end=c.end, title=c.title, hook=c.hook, reason=c.reason,
                     context_note=c.context_note, transcript=c.transcript, score=c.score, origin="live",
                     layout=creator.default_layout if creator else "auto", caption_text=c.caption,
-                tighten=bool(niche and niche.tighten_pauses),
+                tighten=bool(niche and niche.tighten_pauses), zoom=bool(niche and niche.punch_in),
+                emphasis=", ".join(c.emphasis), alt_hooks="\n".join(c.alt_hooks),
                     hashtags=" ".join(dict.fromkeys(c.hashtags + default_tags.split())))
     else:
         start, end = max(0.0, trig - 25), min(duration, trig + 15)
@@ -367,15 +371,30 @@ def analyze_capture(src: Source, niche: Optional[Niche], creator: Optional[Creat
 # --- 2. Render ------------------------------------------------------------------
 
 
-def render_clip(clip_id: int) -> Path:
+def clip_hooks(clip: Clip) -> list[str]:
+    """The main hook plus the A/B alternatives (variant 0, 1, 2...)."""
+    return [clip.hook] + [h.strip() for h in (clip.alt_hooks or "").splitlines() if h.strip()]
+
+
+def variant_path(clip_id: int, variant: int) -> Path:
+    return settings.renders_dir / (f"clip_{clip_id}.mp4" if variant == 0 else f"clip_{clip_id}_v{variant}.mp4")
+
+
+def render_clip(clip_id: int, variant: int = 0) -> Path:
+    """Render a clip. variant > 0 renders the same clip with an alternative hook (A/B test) without touching
+    the clip's status."""
     with session() as s:
         clip = s.get(Clip, clip_id)
         if clip is None:
             raise ValueError(f"clip {clip_id} not found")
         src = s.get(Source, clip.source_id)
         creator = s.get(Creator, src.creator_id) if src.creator_id else None
-    clip.status, clip.error = "rendering", ""
-    _save(clip)
+        niche = s.get(Niche, src.niche_id)
+    hooks = clip_hooks(clip)
+    hook = hooks[variant] if 0 <= variant < len(hooks) else clip.hook
+    if variant == 0:
+        clip.status, clip.error = "rendering", ""
+        _save(clip)
 
     wd = work_dir(src.id)
     all_words = load_words(wd / "words.json")
@@ -384,7 +403,9 @@ def render_clip(clip_id: int) -> Path:
     else:
         pad = 2.0
         sec_start = max(0.0, clip.start - pad)
-        input_path = download_section(src.url, sec_start, clip.end + pad, wd / f"clip{clip.id}_section.mp4")
+        section = wd / f"clip{clip.id}_section.mp4"
+        reuse = [p for p in wd.glob(f"clip{clip.id}_section.*") if p.suffix in (".mp4", ".mkv", ".webm")]
+        input_path = reuse[0] if variant and reuse else download_section(src.url, sec_start, clip.end + pad, section)
         offset = sec_start
     words = [Word(w.start - offset, w.end - offset, w.text) for w in all_words if w.end > clip.start and w.start < clip.end]
     if clip.captions and not words:
@@ -394,17 +415,24 @@ def render_clip(clip_id: int) -> Path:
         except RuntimeError as e:
             log.warning("rendering clip %s without captions: %s", clip.id, e)
 
-    out = settings.renders_dir / f"clip_{clip.id}.mp4"
+    out = variant_path(clip.id, variant)
     spec = RenderSpec(
         input_path=input_path, output_path=out, start=clip.start - offset, end=clip.end - offset, words=words,
-        hook=clip.hook, layout=clip.layout, crop_x=clip.crop_x,
+        hook=hook, layout=clip.layout, crop_x=clip.crop_x,
         facecam_rect=creator.facecam_rect if creator else "", captions=clip.captions, tighten=clip.tighten,
+        zoom=clip.zoom, caption_style=clip.caption_style or (niche.caption_style if niche else "karaoke"),
+        emphasis=tuple(e.strip() for e in clip.emphasis.split(",") if e.strip()),
+        watermark=niche.watermark if niche else "",
     )
     render(spec)
+    if variant:
+        return out
     if clip.layout == "auto":
         clip.crop_x = spec.crop_x  # what auto chose (the layout stays "auto" so re-renders decide again)
     clip.render_path, clip.status = str(out), "rendered"
     _save(clip)
+    for old in settings.renders_dir.glob(f"clip_{clip.id}_v*.*"):  # alternative hooks get re-rendered on demand
+        old.unlink(missing_ok=True)
     if src.kind == "capture":
         from . import notify
 
@@ -475,6 +503,13 @@ def publish_post(post_id: int) -> str:
     tags = list(dict.fromkeys(t.lstrip("#") for t in (clip.hashtags + " " + (niche.default_hashtags if niche else "")).replace(",", " ").split() if t))
     credit = f"🎥 {creator.name}" if creator else (f"🎥 {src.channel}" if src.channel else "")
     description = "\n\n".join(x for x in (clip.caption_text, clip.context_note, credit) if x)
+    if post.hook_variant:  # A/B test: this page gets the clip with an alternative hook
+        hooks = clip_hooks(clip)
+        if post.hook_variant < len(hooks):
+            vpath = variant_path(clip.id, post.hook_variant)
+            if not vpath.exists():
+                render_clip(clip.id, post.hook_variant)
+            clip = clip.model_copy(update={"render_path": str(vpath), "hook": hooks[post.hook_variant]})
     post.status = "publishing"
     _save(post)
     result = _guarded(post, lambda: get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags))

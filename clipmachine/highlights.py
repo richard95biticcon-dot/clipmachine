@@ -41,6 +41,8 @@ Rules:
 - Platforms reward originality, not plain re-uploads. For every clip write a `context_note`: one short line of
   genuine context or commentary (who, what's at stake, why it matters) that we add on top of the clip.
 - Never invent quotes. The hook and title must be faithful to what is actually said.
+- Give 2 alternative hooks that take a different angle (stakes / curiosity / outcome) for A/B tests across pages,
+  and 2-4 key words (numbers, names, the punchline word) to color in the captions.
 - Score honestly, 0-100. Most moments in a stream are not clip-worthy; return fewer clips rather than weak ones.
 """
 
@@ -61,8 +63,13 @@ CLIP_SCHEMA: dict[str, Any] = {
                     "hashtags": {"type": "array", "items": {"type": "string"}},
                     "score": {"type": "integer", "description": "Virality score 0-100"},
                     "reason": {"type": "string", "description": "Why this works, one sentence"},
+                    "alt_hooks": {"type": "array", "items": {"type": "string"},
+                                  "description": "2 different alternative hooks (max 8 words) for A/B testing"},
+                    "emphasis": {"type": "array", "items": {"type": "string"},
+                                 "description": "2-4 single key words from the transcript to highlight in captions"},
                 },
-                "required": ["start", "end", "title", "hook", "context_note", "caption", "hashtags", "score", "reason"],
+                "required": ["start", "end", "title", "hook", "context_note", "caption", "hashtags", "score", "reason",
+                             "alt_hooks", "emphasis"],
                 "additionalProperties": False,
             },
         }
@@ -82,6 +89,8 @@ class _ClipOut(BaseModel):
     hashtags: list[str]
     score: int
     reason: str
+    alt_hooks: list[str] = []
+    emphasis: list[str] = []
 
 
 class _Response(BaseModel):
@@ -102,6 +111,8 @@ class Candidate:
     reason: str
     transcript: str = ""
     signals: list[str] = field(default_factory=list)
+    alt_hooks: list[str] = field(default_factory=list)
+    emphasis: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -282,6 +293,8 @@ def pick_clips(
                 reason=out.reason.strip(),
                 transcript=" ".join(w.text for w in slice_words(req.words, s, e)),
                 signals=sig,
+                alt_hooks=[h.strip() for h in out.alt_hooks if h.strip() and h.strip() != out.hook.strip()][:2],
+                emphasis=[w.strip() for w in out.emphasis if w.strip()][:4],
             )
         )
 

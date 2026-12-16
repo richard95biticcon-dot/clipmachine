@@ -48,6 +48,9 @@ class Niche(SQLModel, table=True):
     auto_daily_analyses: int = 10  # max videos analyzed per day by autopilot
     auto_publish: bool = False  # schedule approved clips to this niche's direct-posting pages
     tighten_pauses: bool = False  # jump-cut pauses out of clips (great for podcasts, can hurt comedic timing)
+    punch_in: bool = False  # alternate ~10% zoom each sentence / cut
+    caption_style: str = "karaoke"  # karaoke | pop | keywords | clean
+    watermark: str = ""  # small text in the corner of every clip, e.g. @yourpage
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -138,6 +141,10 @@ class Clip(SQLModel, table=True):
     crop_x: float = 0.5  # horizontal focus for "crop" layout, 0..1
     captions: bool = True
     tighten: bool = False  # cut pauses (jump cuts) when rendering
+    zoom: bool = False  # punch-in zooms when rendering
+    caption_style: str = ""  # "" = the niche's style
+    emphasis: str = ""  # comma-separated key words to color
+    alt_hooks: str = ""  # one alternative hook per line (A/B tests across pages)
     caption_text: str = ""  # post caption / description
     hashtags: str = ""
     # suggested -> approved -> rendering -> rendered | rejected | failed

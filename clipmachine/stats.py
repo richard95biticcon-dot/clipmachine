@@ -132,3 +132,31 @@ def summary(days: int = 30) -> dict:
         "earnings": sum(earnings(p, cache) for p in recent), "top": top, "days": days,
         "all_views": sum(p.views for p in posts), "all_earnings": sum(earnings(p, cache) for p in posts),
     }
+
+
+def hook_tests(limit: int = 8) -> list[dict]:
+    """A/B hook results: clips whose posts used 2+ different hooks, with views per hook and the winner."""
+    from .pipeline import clip_hooks
+
+    with session() as s:
+        posts = s.exec(select(Post).where(Post.clip_id > 0, Post.status.in_(("posted", "exported")))).all()
+        by_clip: dict[int, list[Post]] = {}
+        for p in posts:
+            by_clip.setdefault(p.clip_id, []).append(p)
+        clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_(list(by_clip)))).all()} if by_clip else {}
+    out = []
+    for cid, ps in by_clip.items():
+        if len({p.hook_variant for p in ps}) < 2 or cid not in clips:
+            continue
+        hooks = clip_hooks(clips[cid])
+        rows = []
+        for v in sorted({p.hook_variant for p in ps}):
+            vp = [p for p in ps if p.hook_variant == v]
+            views = sum(p.views for p in vp)
+            rows.append({"variant": v, "hook": hooks[v] if v < len(hooks) else "?", "posts": len(vp), "views": views,
+                         "avg": views / len(vp)})
+        best = max(rows, key=lambda r: r["avg"])
+        for r in rows:
+            r["winner"] = r is best and best["avg"] > 0
+        out.append({"clip": clips[cid], "rows": rows, "total": sum(r["views"] for r in rows)})
+    return sorted(out, key=lambda x: x["total"], reverse=True)[:limit]

@@ -79,6 +79,18 @@
   {% else %}<p class="muted small">Views show up here once you post (YouTube and Instagram update automatically every 3 hours; type in views for other platforms on the Posts page).</p>{% endif %}
 </section>
 
+{% if hook_tests %}
+<section class="card">
+  <h3>🧪 Hook tests</h3>
+  <p class="muted small">Same clip, different on-screen hook per page. Winners feed the AI's next picks automatically.</p>
+  {% for t in hook_tests %}
+  <div class="small" style="margin-bottom:8px"><b>{{ t.clip.title }}</b>
+    {% for r in t.rows %}<div class="{{ 'ok-t' if r.winner }}">{{ '🏆' if r.winner else '·' }} "{{ r.hook }}": {{ r.views|compact }} views over {{ r.posts }} post{{ 's' if r.posts != 1 }}</div>{% endfor %}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
 <section class="card">
   <h3>💵 AI spending (Claude: the only thing that costs money)</h3>
   <div class="grid spend">

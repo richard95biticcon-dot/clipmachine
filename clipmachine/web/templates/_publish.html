@@ -33,6 +33,7 @@
     </div>
     {% endif %}
     <input type="hidden" name="when" value="">
+    {% if kind == 'bulk' or (kind == 'clip' and clip and clip.alt_hooks) %}<label class="inline small"><input type="checkbox" name="ab" checked><span>🧪 <b>A/B test hooks</b>: each page gets a different on-screen hook; the app tracks which wins</span></label>{% endif %}
     {% if kind in ('clip', 'bulk') %}<label class="inline small"><input type="checkbox" name="trial"><span>Instagram: post as a <b>trial reel</b> (shown to non-followers first; graduates to your followers if it performs)</span></label>{% endif %}
     <div class="row"><button>{{ '⚡ Schedule them' if kind == 'bulk' else '🚀 Publish' }}</button>
       <button type="button" class="ghost" onclick="this.closest('dialog').close()">Cancel</button></div>
