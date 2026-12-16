@@ -7,7 +7,8 @@ pages in a few clicks. Strategy, niche choice and the roadmap are in [SCOPE.md](
 
 1. In PowerShell: `winget install Python.Python.3.13`, `winget install Gyan.FFmpeg`, `winget install Git.Git`, then close and reopen PowerShell.
 2. `git clone -b claude/live-clipping https://github.com/richard95biticcon-dot/clipmachine.git` and open the `clipmachine` folder.
-3. Double-click **setup.bat**: it installs everything and opens `.env` in Notepad; paste your Claude key after `ANTHROPIC_API_KEY=` and save.
+3. Double-click **setup.bat**: it installs everything and opens `.env` in Notepad; paste your Claude key after `ANTHROPIC_API_KEY=` and save
+   (later, every key and option can be changed in the app under **⚙ Settings**).
 4. Double-click **start.bat**: the dashboard opens at http://127.0.0.1:8000. Stop it with Ctrl+C in that window.
 5. Later, **update.bat** pulls the newest version.
 
