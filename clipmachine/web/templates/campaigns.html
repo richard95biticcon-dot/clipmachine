@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Campaigns · Clip Machine{% endblock %}
+{% block body %}
+<h1>💰 Campaigns</h1>
+<p class="muted small">Every creator marked <b>campaign</b>, with the posts made from their videos. Campaigns pay on links you submit, so copy the
+  unsubmitted links into the campaign page, then mark them submitted. Type in payouts when they arrive. Earnings = views ÷ 1000 × rate, before fees.</p>
+<div class="grid spend card">
+  <div><div class="muted small">Views on campaign posts</div><div class="big">{{ totals.views|compact }}</div></div>
+  <div><div class="muted small">Est. earned</div><div class="big ok-t">${{ '%.2f'|format(totals.earned) }}</div></div>
+  <div><div class="muted small">Paid so far</div><div class="big">${{ '%.2f'|format(totals.paid) }}</div></div>
+</div>
+{% for r in rows %}{% set c = r.creator %}
+<section class="card">
+  <div class="row between">
+    <div><h3>{{ c.name }} <span class="muted small">{{ c.platform }}{% if r.niche %} · {{ r.niche.name }}{% endif %} · ${{ '%.2f'|format(c.cpm_usd) }} / 1K views</span></h3>
+      {% if c.campaign_rules %}<div class="small muted">Rules: {{ c.campaign_rules }}</div>{% endif %}</div>
+    <div class="row">{% if c.campaign_url %}<a class="btn ghost sm" href="{{ c.campaign_url }}" target="_blank" rel="noopener">Open campaign ↗</a>{% endif %}</div>
+  </div>
+  <div class="row small wrap" style="gap:18px;margin:8px 0">
+    <span>{{ r.posts|length }} posts</span><span>{{ r.views|compact }} views</span>
+    <span class="ok-t">est. ${{ '%.2f'|format(r.earned) }}</span><span>paid ${{ '%.2f'|format(r.paid) }}</span>
+    <span>{{ r.submitted }}/{{ r.posts|length }} submitted</span>
+  </div>
+  {% if r.unsubmitted %}
+  <div class="card hint small">
+    <b>{{ r.unsubmitted|length }} link(s) not submitted yet:</b>
+    <textarea rows="{{ [r.unsubmitted|length, 6]|min }}" readonly class="links">{% for p in r.unsubmitted %}{{ p.external_url }}
+{% endfor %}</textarea>
+    <div class="row"><button class="sm" type="button" onclick="navigator.clipboard.writeText(this.closest('div.card').querySelector('textarea').value); this.textContent='Copied ✓'">📋 Copy links</button>
+      <form method="post" action="/campaigns/{{ c.id }}/submit-all"><button class="sm ghost">Mark all submitted</button></form></div>
+  </div>
+  {% endif %}
+  {% if r.missing_link %}<p class="small err">{{ r.missing_link|length }} post(s) have no live link yet: paste it on the Posts page (needed to submit).</p>{% endif %}
+  {% if r.posts %}
+  <table class="small">
+    <tr><th>Post</th><th>Page</th><th>Views</th><th>Est. $</th><th>Submitted</th><th>Paid $</th></tr>
+    {% for p in r.posts[:30] %}{% set a = r.accounts.get(p.account_id) %}
+    <tr>
+      <td class="trunc">{% if p.external_url %}<a href="{{ p.external_url }}" target="_blank">{{ (r.clips[p.clip_id].title if p.clip_id in r.clips else (r.cars[p.carousel_id].title if p.carousel_id in r.cars else 'post'))[:50] }}</a>{% else %}{{ (r.clips[p.clip_id].title if p.clip_id in r.clips else 'post')[:50] }}{% endif %}</td>
+      <td>{{ a.platform if a else '' }} {{ a.handle if a else '' }}</td>
+      <td>{{ p.views|compact }}</td>
+      <td class="ok-t">${{ '%.2f'|format(p.views / 1000 * c.cpm_usd) }}</td>
+      <td><form method="post" action="/posts/{{ p.id }}/campaign"><input type="hidden" name="submitted_present" value="1">
+        <input type="checkbox" name="submitted" {% if p.submitted %}checked{% endif %} onchange="this.form.submit()"></form></td>
+      <td><form method="post" action="/posts/{{ p.id }}/campaign" class="row"><input name="paid_usd" value="{{ '%.2f'|format(p.paid_usd) if p.paid_usd else '' }}" placeholder="0.00" style="width:6em"><button class="sm ghost">Save</button></form></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted small">No posts from this creator yet.</p>{% endif %}
+</section>
+{% else %}
+<div class="card muted">No campaign creators yet. On a niche's Watchlist, set a creator's rights to <b>campaign</b> and add the rate per 1K views.</div>
+{% endfor %}
+{% endblock %}

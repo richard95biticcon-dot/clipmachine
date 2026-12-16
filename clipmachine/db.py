@@ -167,6 +167,9 @@ class Post(SQLModel, table=True):
     views: int = 0
     likes: int = 0
     stats_at: Optional[datetime] = None
+    submitted: bool = False  # submitted to the creator's clipping campaign
+    paid_usd: float = 0.0  # payout received for this post
+    hook_variant: int = 0  # which on-screen hook this post used (0 = main, 1+ = A/B alternatives)
     created_at: datetime = Field(default_factory=utcnow)
     posted_at: Optional[datetime] = None
 

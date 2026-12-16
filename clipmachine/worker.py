@@ -68,6 +68,10 @@ def friendly_error(err: str) -> str:
 
 
 def _mark_failed(job: Job, err: str) -> None:
+    if job.kind == "publish_post":
+        from . import notify
+
+        notify.send(f"❌ A post failed (post #{job.ref_id}): {friendly_error(err)[:300]}")
     model = {"analyze_source": Source, "render_clip": Clip, "publish_post": Post,
              "plan_carousel": Carousel, "render_carousel": Carousel}.get(job.kind)
     if not model:
@@ -168,7 +172,13 @@ def run_periodic() -> None:
         except Exception:
             log.exception("stats refresh failed")
     if now - _last_cleanup[0] > 24 * 3600:
+        first_run = _last_cleanup[0] == 0.0
         _last_cleanup[0] = now
+        if not first_run:
+            try:
+                daily_summary()
+            except Exception:
+                log.exception("daily summary failed")
         try:
             from .housekeeping import cleanup
 
@@ -186,6 +196,26 @@ def run_autopilot(every: float = 120.0) -> None:
     from . import autopilot
 
     autopilot.tick()
+
+
+def daily_summary() -> str:
+    """One message a day: what got posted, what failed, views, earnings, AI spend."""
+    from datetime import timedelta as _td
+
+    from . import costs, notify, stats
+
+    since = utcnow() - _td(hours=24)
+    with session() as s:
+        posts = s.exec(select(Post).where(Post.posted_at >= since)).all()
+        failed = s.exec(select(Post).where(Post.status == "failed", Post.created_at >= since)).all()
+        queued = s.exec(select(Post).where(Post.status == "queued")).all()
+    res = stats.summary(30)
+    text = (f"📊 Clip Machine, last 24 h: {len([p for p in posts if p.status == 'posted'])} posted, "
+            f"{len([p for p in posts if p.status == 'exported'])} ready to post by hand, {len(failed)} failed, "
+            f"{len(queued)} scheduled next.\n30 days: {res['views']:,} views, est. ${res['earnings']:.2f} from campaigns. "
+            f"AI today ${costs.spent_today():.2f}.")
+    notify.send(text)
+    return text
 
 
 def schedule_discovery() -> None:

@@ -45,6 +45,11 @@ SECTIONS: list[tuple[str, list[Field]]] = [
         Field("META_LOGIN_CONFIG_ID", "Meta Login for Business config ID", "only if your Meta app uses configurations"),
         Field("CM_POST_WINDOW", "Posting hours", "scheduled posts land between these hours, e.g. 9-23"),
     ]),
+    ("Notifications (phone)", [
+        Field("CM_DISCORD_WEBHOOK", "Discord webhook URL", "Server settings → Integrations → Webhooks → New → Copy URL", secret=True),
+        Field("CM_TELEGRAM_BOT_TOKEN", "Telegram bot token", "@BotFather → /newbot", secret=True),
+        Field("CM_TELEGRAM_CHAT_ID", "Telegram chat id", "message your bot, then open api.telegram.org/bot<token>/getUpdates"),
+    ]),
     ("Processing", [
         Field("CM_WHISPER_MODEL", "Speech-to-text model", "base = fast, small = better, medium = best but slow on CPU",
               choices=("base", "small", "medium")),

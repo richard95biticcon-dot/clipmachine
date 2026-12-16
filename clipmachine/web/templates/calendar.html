@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Calendar · Clip Machine{% endblock %}
+{% block body %}
+<section class="row between">
+  <h1>🗓 {{ label }}</h1>
+  <div class="row"><a class="btn ghost sm" href="?week={{ prev }}">◀ Previous</a><a class="btn ghost sm" href="/calendar">This week</a><a class="btn ghost sm" href="?week={{ next }}">Next ▶</a></div>
+</section>
+<p class="muted small">Every scheduled and published post. Move a scheduled post, post it now, or cancel it.</p>
+<div class="cal">
+  {% for d in days %}
+  <div class="cal-day {{ 'today' if d.date == today }}">
+    <div class="cal-head"><b>{{ d.date.strftime('%a') }}</b> <span class="muted">{{ d.date.strftime('%b %d') }}</span></div>
+    {% for it in d['items'] %}{% set p = it.post %}{% set a = accounts.get(p.account_id) %}
+    <div class="cal-item st-{{ p.status }}">
+      <div class="small"><b>{{ it.time.strftime('%I:%M %p').lstrip('0') }}</b> <span class="st {{ p.status }}">{{ p.status }}</span></div>
+      <div class="small">{{ a.platform if a else '' }} · {{ a.handle if a else '' }}</div>
+      <div class="small trunc" title="{% if p.carousel_id %}{{ cars[p.carousel_id].title if p.carousel_id in cars else '' }}{% else %}{{ clips[p.clip_id].title if p.clip_id in clips else '' }}{% endif %}">
+        {% if p.carousel_id %}📚 {{ cars[p.carousel_id].title if p.carousel_id in cars else 'carousel' }}{% else %}{{ clips[p.clip_id].title if p.clip_id in clips else 'clip' }}{% endif %}</div>
+      {% if p.external_url %}<a class="small" href="{{ p.external_url }}" target="_blank">open ↗</a>{% endif %}
+      {% if p.status in ('queued', 'failed') %}
+      <details class="small"><summary class="muted">change</summary>
+        <form method="post" action="/posts/{{ p.id }}/reschedule" class="stack" onsubmit="const c=this.querySelector('[name=custom]').value; this.querySelector('[name=when]').value = c ? isoLocal(new Date(c)) : 'auto'">
+          <input type="datetime-local" name="custom"><input type="hidden" name="when">
+          <div class="row"><button class="sm" name="action" value="move">Move</button><button class="sm ghost" name="action" value="now">Post now</button>
+            <button class="sm ghost" name="action" value="cancel" onclick="return confirm('Cancel this post?')">Cancel</button></div>
+          <span class="muted">Empty time = next free slot</span>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+    {% else %}<div class="muted small">—</div>{% endfor %}
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

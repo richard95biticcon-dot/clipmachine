@@ -1240,6 +1240,159 @@ async def approve_above(request: Request, source_id: int):
     return _back(request)
 
 
+# --- Campaigns ----------------------------------------------------------------------------
+
+
+def _campaign_rows() -> list[dict]:
+    from ..stats import creator_for_post
+
+    with session() as s:
+        creators = s.exec(select(Creator).where(Creator.rights == "campaign")).all()
+        niches = {n.id: n for n in s.exec(select(Niche)).all()}
+        posts = s.exec(select(Post).where(Post.status.in_(("posted", "exported"))).order_by(Post.id.desc())).all()
+        accounts = {a.id: a for a in s.exec(select(Account)).all()}
+        clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_([p.clip_id for p in posts]))).all()}
+        cars = {c.id: c for c in s.exec(select(Carousel).where(Carousel.id.in_([p.carousel_id for p in posts if p.carousel_id]))).all()}
+    cache: dict = {}
+    by_creator: dict[int, list[Post]] = {}
+    for p in posts:
+        c = creator_for_post(p, cache)
+        if c and c.rights == "campaign":
+            by_creator.setdefault(c.id, []).append(p)
+    rows = []
+    for c in creators:
+        ps = by_creator.get(c.id, [])
+        earned = sum(p.views for p in ps) / 1000 * (c.cpm_usd or 0)
+        rows.append({
+            "creator": c, "niche": niches.get(c.niche_id), "posts": ps, "views": sum(p.views for p in ps),
+            "earned": earned, "paid": sum(p.paid_usd for p in ps), "submitted": sum(1 for p in ps if p.submitted),
+            "unsubmitted": [p for p in ps if not p.submitted and p.external_url],
+            "missing_link": [p for p in ps if not p.external_url], "accounts": accounts, "clips": clips, "cars": cars,
+        })
+    return sorted(rows, key=lambda r: (-r["earned"], r["creator"].name))
+
+
+@app.get("/campaigns")
+def campaigns_page(request: Request):
+    rows = _campaign_rows()
+    totals = {k: sum(r[k] for r in rows) for k in ("views", "earned", "paid")}
+    return templates.TemplateResponse(request, "campaigns.html", {"rows": rows, "totals": totals})
+
+
+@app.post("/posts/{post_id}/campaign")
+async def post_campaign(request: Request, post_id: int):
+    f = await _form(request)
+    with session() as s:
+        p = s.get(Post, post_id)
+        if "submitted_present" in f:
+            p.submitted = f.get("submitted") == "on"
+        if f.get("paid_usd") not in (None, ""):
+            p.paid_usd = float(f["paid_usd"])
+        if f.get("views"):
+            p.views = int(f["views"])
+        if f.get("external_url"):
+            p.external_url = f["external_url"]
+        s.add(p)
+        s.commit()
+    return _back(request, "/campaigns")
+
+
+@app.post("/campaigns/{creator_id}/submit-all")
+def campaign_submit_all(request: Request, creator_id: int):
+    for row in _campaign_rows():
+        if row["creator"].id == creator_id:
+            with session() as s:
+                for p in row["unsubmitted"]:
+                    rp = s.get(Post, p.id)
+                    rp.submitted = True
+                    s.add(rp)
+                s.commit()
+    return _back(request, "/campaigns")
+
+
+# --- Calendar ---------------------------------------------------------------------------------
+
+
+@app.get("/calendar")
+def calendar_page(request: Request, week: str = ""):
+    from datetime import date, timedelta
+
+    today = datetime.now().astimezone().date()
+    try:
+        start = date.fromisoformat(week) if week else today - timedelta(days=today.weekday())
+    except ValueError:
+        start = today - timedelta(days=today.weekday())
+    start = start - timedelta(days=start.weekday())
+    lo = datetime.combine(start, datetime.min.time()).astimezone()
+    hi = lo + timedelta(days=7)
+    with session() as s:
+        posts = s.exec(select(Post).where(Post.status.not_in(("cancelled",)))).all()
+        accounts = {a.id: a for a in s.exec(select(Account)).all()}
+        clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_([p.clip_id for p in posts]))).all()}
+        cars = {c.id: c for c in s.exec(select(Carousel)).all()}
+    days = [{"date": start + timedelta(days=i), "items": []} for i in range(7)]
+    for p in posts:
+        t = p.posted_at or p.scheduled_at
+        if not t:
+            continue
+        local = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone()
+        if lo <= local < hi:
+            days[(local.date() - start).days]["items"].append({"post": p, "time": local})
+    for d in days:
+        d["items"].sort(key=lambda x: x["time"])
+    return templates.TemplateResponse(request, "calendar.html", {
+        "days": days, "today": today, "accounts": accounts, "clips": clips, "cars": cars,
+        "prev": (start - timedelta(days=7)).isoformat(), "next": (start + timedelta(days=7)).isoformat(),
+        "label": f"{start.strftime('%b %d')} – {(start + timedelta(days=6)).strftime('%b %d, %Y')}",
+    })
+
+
+@app.post("/posts/{post_id}/reschedule")
+async def reschedule_post(request: Request, post_id: int):
+    f = await _form(request)
+    action = f.get("action", "move")
+    with session() as s:
+        p = s.get(Post, post_id)
+        job = s.exec(select(Job).where(Job.kind == "publish_post", Job.ref_id == post_id, Job.status == "pending")).first()
+        if p is None or p.status not in ("queued", "failed"):
+            return _back(request, "/calendar")
+        if action == "cancel":
+            p.status, p.error = "cancelled", "cancelled by you"
+            if job:
+                job.status, job.error = "done", "cancelled"
+                s.add(job)
+            s.add(p)
+            s.commit()
+            return _back(request, "/calendar")
+        when = utcnow() if action == "now" else _parse_when(f.get("when", ""))
+        if when == "auto":
+            from ..schedule import next_slot
+
+            a = s.get(Account, p.account_id)
+            when = next_slot(a.id, a.daily_cap)
+        p.scheduled_at, p.status, p.error = when, "queued", ""
+        s.add(p)
+        if job:
+            job.run_after = when
+            s.add(job)
+        s.commit()
+    if not job:
+        enqueue("publish_post", post_id, run_after=when, requeue=True)
+    return _back(request, "/calendar")
+
+
+@app.post("/settings/test-notify")
+def test_notify(request: Request):
+    from .. import notify
+
+    if not notify.configured():
+        return RedirectResponse("/settings?err=Add+a+Discord+webhook+or+Telegram+bot+first+(then+restart)", status_code=303)
+    errs = notify.send("👋 Clip Machine test: notifications work.", wait=True)
+    if errs:
+        return RedirectResponse("/settings?err=" + "+".join(errs[0].split())[:200], status_code=303)
+    return RedirectResponse("/settings?ok=Test+notification+sent", status_code=303)
+
+
 @app.get("/api/status")
 def api_status():
     with session() as s:

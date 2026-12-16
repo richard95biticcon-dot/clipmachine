@@ -405,6 +405,10 @@ def render_clip(clip_id: int) -> Path:
         clip.crop_x = spec.crop_x  # what auto chose (the layout stays "auto" so re-renders decide again)
     clip.render_path, clip.status = str(out), "rendered"
     _save(clip)
+    if src.kind == "capture":
+        from . import notify
+
+        notify.send(f"🔴 Live clip ready: {clip.title or src.title} ({int(clip.duration)}s): open the Publish queue to post it")
     from . import autopilot
 
     autopilot.after_render(clip.id)
@@ -438,6 +442,8 @@ def publish_post(post_id: int) -> str:
         account = s.get(Account, post.account_id)
     if account is None:
         raise PermissionError("The account for this post was removed.")
+    if post.status in ("cancelled", "posted", "exported"):
+        return post.status  # nothing to do (cancelled in the calendar, or already out)
     if post.status == "publishing":
         # A previous attempt got as far as uploading and then died (crash, network). It may already be live:
         # never repeat it automatically, that could post the same video twice.
@@ -476,6 +482,12 @@ def publish_post(post_id: int) -> str:
     post.external_id = result.external_id
     post.posted_at = utcnow()
     _save(post)
+    from . import notify
+
+    if result.status == "posted":
+        notify.send(f"✅ Posted to {account.platform} {account.handle}: {clip.title}\n{result.external_url}")
+    else:
+        notify.send(f"📦 Ready to post on {account.platform} {account.handle}: {clip.title} (download it on the Posts page)")
     return result.status
 
 
