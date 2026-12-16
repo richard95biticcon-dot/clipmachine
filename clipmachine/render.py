@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import settings
@@ -44,6 +44,7 @@ class RenderSpec:
     watermark: str = ""  # e.g. your @handle, small in a corner
     font: str = ""
     highlight_bgr: str = "00E5FF"  # ASS colours are BGR: this is a warm yellow
+    caption_lines: list = field(default_factory=list)  # [(start, end, text)]: translated subtitles (input timeline)
     note: str = ""  # filled by render(): why the auto layout chose what it chose
 
 
@@ -259,6 +260,22 @@ def remap_words(words: list[Word], segments: list[tuple[float, float]]) -> list[
     return out
 
 
+def line_words(lines: list) -> list[Word]:
+    """Spread each subtitle line's words over its time (longer words get more time) so every caption style works."""
+    out = []
+    for a, b, text in lines:
+        toks = str(text).split()
+        if not toks or b <= a:
+            continue
+        total = sum(len(t) + 1 for t in toks)
+        t = a
+        for tok in toks:
+            d = (b - a) * (len(tok) + 1) / total
+            out.append(Word(t, t + d, tok))
+            t += d
+    return out
+
+
 def render(spec: RenderSpec) -> Path:
     duration = spec.end - spec.start
     if duration <= 0:
@@ -284,8 +301,14 @@ def render(spec: RenderSpec) -> Path:
             rel_words = remap_words(rel_words, segments)
             spec.note = (spec.note + "; " if spec.note else "") + f"tightened: cut {cut:.1f}s of pauses"
     out_duration = sum(b - a for a, b in segments) if segments else duration
+    caption_words = rel_words
+    if spec.caption_lines:  # translated subtitles; the cuts still follow the real speech
+        caption_words = [Word(max(0.0, w.start - spec.start), min(duration, w.end - spec.start), w.text)
+                         for w in line_words(spec.caption_lines) if w.end > spec.start and w.start < spec.end]
+        if segments:
+            caption_words = remap_words(caption_words, segments)
     ass = build_ass(
-        rel_words if spec.captions else [],
+        caption_words if spec.captions else [],
         out_duration,
         spec.hook,
         spec.layout,

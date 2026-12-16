@@ -4,7 +4,8 @@
 <h1>Posts</h1>
 <section class="row between">
   <p class="muted">⚡ posts go out by themselves. 📦 exported posts: download the video + caption, post it, then paste the live link here (campaigns pay on submitted links). Views update every 3 hours for YouTube and Instagram.</p>
-  <form method="post" action="/stats/refresh"><button class="ghost">↻ Refresh views</button></form>
+  <div class="row"><a class="btn ghost" href="/posts/export.csv" title="Every published post with views and estimated earnings, for Excel / Google Sheets">⬇ CSV</a>
+    <form method="post" action="/stats/refresh"><button class="ghost">↻ Refresh views</button></form></div>
 </section>
 <table class="card">
   <tr><th>#</th><th>Clip</th><th>Account</th><th>Status</th><th>Package / link</th><th>Views</th><th>Est. $</th><th></th></tr>

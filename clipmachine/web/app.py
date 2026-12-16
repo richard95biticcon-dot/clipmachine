@@ -123,6 +123,9 @@ templates.env.filters["ts"] = fmt_ts
 templates.env.filters["ago"] = lambda d: _ago(d)
 templates.env.filters["usd"] = costs.usd
 templates.env.filters["estimate"] = lambda seconds: costs.usd(costs.estimate_analyze(seconds or 0))
+from ..translate import LANGUAGES  # noqa: E402
+
+templates.env.globals["LANGUAGES"] = LANGUAGES
 templates.env.filters["rehook_cost"] = lambda seconds: costs.usd(costs.estimate_rehook(seconds or 60))
 
 
@@ -279,7 +282,10 @@ def _results_context() -> dict:
     with session() as s:
         accounts = {a.id: a for a in s.exec(select(Account)).all()}
         clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_([p.clip_id for p in res["top"]]))).all()}
+    from .. import insights
+
     return {"results": res, "top_accounts": accounts, "top_clips": clips, "hook_tests": stats.hook_tests(),
+            "insights": insights.report(),
             "disk": housekeeping.human(housekeeping.disk_usage()), "keep_days": housekeeping.keep_days()}
 
 
@@ -397,7 +403,7 @@ def niche_page(request: Request, niche_id: int, show: str = "active"):
 
 
 def _autopilot_context(niche: Niche, sources: list, cmap: dict) -> dict:
-    from .. import autopilot
+    from .. import autopilot, insights
 
     eligible = [s for s in sources if s.status == "new" and s.kind in ("vod", "upload", "clip")
                 and ((cmap.get(s.creator_id) and cmap[s.creator_id].rights in RIGHTS)
@@ -405,7 +411,7 @@ def _autopilot_context(niche: Niche, sources: list, cmap: dict) -> dict:
     return {
         "eligible_new": len(eligible), "eligible_cost": sum(costs.estimate_analyze(s.duration) for s in eligible),
         "direct_pages": len(autopilot.direct_accounts(niche.id)), "autopilot_ceiling": autopilot.daily_cost_ceiling(niche),
-        "analyzed_today": autopilot.analyzed_today(niche.id),
+        "analyzed_today": autopilot.analyzed_today(niche.id), "insights": insights.report(niche.id),
     }
 
 
@@ -562,6 +568,10 @@ async def update_account(request: Request, account_id: int):
                 a.niche_id = int(f["niche_id"])
             if "daily_cap" in f:
                 a.daily_cap = int(f["daily_cap"] or 3)
+            if "language" in f:
+                from ..translate import LANGUAGES
+
+                a.language = f["language"] if f["language"] in LANGUAGES else ""
             if "active_present" in f:
                 a.active = f.get("active") == "on"
             s.add(a)
@@ -732,6 +742,13 @@ async def approve_top(request: Request, source_id: int):
     return _back(request)
 
 
+@app.post("/clips/{clip_id}/translate")
+def translate_clip(request: Request, clip_id: int):
+    _get(Clip, clip_id)
+    enqueue("translate_clip", clip_id, priority=5)
+    return _back(request)
+
+
 @app.post("/clips/{clip_id}/rehook")
 def rehook_clip(request: Request, clip_id: int):
     _get(Clip, clip_id)
@@ -794,7 +811,26 @@ def queue(request: Request, err: str = "", ok: str = ""):
     with session() as s:
         niches = {n.id: n for n in s.exec(select(Niche)).all()}
     unposted = [c for c in clips if c.status == "rendered" and c.id not in posted]
+    from .. import translate
+
+    niche_langs: dict[int, set] = {}
+    for a in accounts:
+        if translate.needs_translation(a.language):
+            niche_langs.setdefault(a.niche_id, set()).add(a.language)
+    with session() as s:
+        translating = {j.ref_id for j in s.exec(select(Job).where(Job.kind == "translate_clip", Job.status.in_(("pending", "running")))).all()}
+    langs: dict[int, dict] = {}
+    for c in clips:
+        if c.status != "rendered":
+            continue
+        have = translate.existing(c.id)
+        src = sources.get(c.source_id)
+        missing = sorted(niche_langs.get(src.niche_id, set()) - set(have)) if src else []
+        if have or missing:
+            langs[c.id] = {"have": {k: _media_url(str(v)) for k, v in have.items()}, "missing": missing,
+                           "cost": translate.estimate(c.duration) * len(missing), "busy": c.id in translating}
     return templates.TemplateResponse(request, "queue.html", {
+        "langs": langs,
         "clips": clips, "sources": sources, "creators": creators, "accounts": accounts, "posted": posted,
         "amap": {a.id: a for a in accounts}, "err": err, "ok": ok, "niches": niches, "unposted": unposted,
     })
@@ -877,6 +913,53 @@ async def auto_schedule_all(request: Request):
         if c.id not in posted_ids:
             made += len(schedule_clip(c.id, accounts, auto=False, trial=form.get("trial") == "on", ab=form.get("ab") == "on"))
     return RedirectResponse(f"/queue?ok={made}+post(s)+spread+across+your+pages", status_code=303)
+
+
+CSV_COLUMNS = ["posted (local time)", "status", "platform", "account", "niche", "creator", "rights", "title", "hook",
+               "link", "views", "likes", "rate per 1k ($)", "est. earned ($)", "submitted", "paid ($)", "post id"]
+
+
+def posts_csv_rows(campaign_only: bool = False) -> list[list]:
+    from ..stats import creator_for_post, earnings
+
+    with session() as s:
+        posts = s.exec(select(Post).where(Post.status.in_(("posted", "exported"))).order_by(Post.posted_at)).all()
+        clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_({p.clip_id for p in posts}))).all()}
+        cars = {c.id: c for c in s.exec(select(Carousel).where(Carousel.id.in_({p.carousel_id for p in posts if p.carousel_id}))).all()}
+        accounts = {a.id: a for a in s.exec(select(Account)).all()}
+        niches = {n.id: n for n in s.exec(select(Niche)).all()}
+    cache: dict = {}
+    rows = []
+    for p in posts:
+        creator = creator_for_post(p, cache)
+        if campaign_only and not (creator and creator.rights == "campaign"):
+            continue
+        a = accounts.get(p.account_id)
+        item = cars.get(p.carousel_id) if p.carousel_id else clips.get(p.clip_id)
+        when = p.posted_at.astimezone().strftime("%Y-%m-%d %H:%M") if p.posted_at else ""
+        rows.append([when, p.status, a.platform if a else "", a.handle if a else "", niches[a.niche_id].name if a and a.niche_id in niches else "",
+                     creator.name if creator else "", creator.rights if creator else "", item.title if item else "",
+                     p.hook_used or (getattr(item, "hook", "") if item else ""), p.external_url, p.views, p.likes,
+                     creator.cpm_usd if creator and creator.rights == "campaign" else "", round(earnings(p, cache), 2),
+                     "yes" if p.submitted else "", p.paid_usd or "", p.id])
+    return rows
+
+
+@app.get("/posts/export.csv")
+def posts_csv(campaign: int = 0):
+    import csv
+    import io
+
+    from fastapi.responses import Response
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(CSV_COLUMNS)
+    for r in posts_csv_rows(bool(campaign)):
+        w.writerow(["'" + c if isinstance(c, str) and c[:1] in ("=", "+", "-", "@") else c for c in r])  # no formulas in Excel
+    name = f"clipmachine-{'campaign-' if campaign else ''}posts-{datetime.now().strftime('%Y-%m-%d')}.csv"
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.get("/posts")
@@ -1280,6 +1363,17 @@ async def save_autopilot(request: Request, niche_id: int):
         from ..worker import _last_autopilot
 
         _last_autopilot[0] = 0.0  # run on the next worker pass
+    return _back(request)
+
+
+@app.post("/niches/{niche_id}/min-score")
+async def set_min_score(request: Request, niche_id: int):
+    f = await _form(request)
+    with session() as s:
+        n = s.get(Niche, niche_id)
+        n.auto_min_score = max(0, min(100, int(f.get("score") or n.auto_min_score)))
+        s.add(n)
+        s.commit()
     return _back(request)
 
 

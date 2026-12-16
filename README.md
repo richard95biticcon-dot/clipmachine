@@ -120,6 +120,14 @@ page and **Approve all ≥ score** on a video page. Two analyses/renders run in 
   hooks. A/B results remember the exact hook each post used, so editing hooks later doesn't scramble them.
 - **Keyboard review** on a video page: `J`/`K` next/previous clip, `P` preview, `A` approve, `X` reject, `E` edit,
   `H` new hooks.
+- **🧠 What's working** (dashboard + each niche, free): once 8 clips have view numbers, compares median views by AI
+  score, posting time, clip length, caption style, platform and jump cuts, and suggests an auto-approve score
+  (one click to use it).
+- **⬇ CSV export** (Posts and Campaigns pages): every post with link, views, est. earnings, submitted and paid, for
+  Excel / Google Sheets.
+- **🌐 Pages in other languages**: on Connections set a page's language (Spanish, Portuguese, French, German...).
+  Clips posted there get translated captions, hook, title and caption (the voice stays original). Claude translates
+  each clip once per language (~$0.01–0.05), cached; the Publish queue shows the versions and can make them ahead.
 - **📱 Use it from your phone** (same Wi-Fi): Settings → "Use from your phone": turn it on, set an app password,
   restart. The Settings page then shows the address to open on your phone (e.g. `http://192.168.1.20:8000`).
   Without a password the app only answers this computer. Windows may ask to allow Python through the firewall:

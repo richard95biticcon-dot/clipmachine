@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Campaigns · Clip Machine{% endblock %}
 {% block body %}
-<h1>💰 Campaigns</h1>
+<div class="row between"><h1>💰 Campaigns</h1>
+  <a class="btn ghost" href="/posts/export.csv?campaign=1" title="Campaign posts with links, views, est. earnings and payouts (Excel / Google Sheets)">⬇ Export CSV</a></div>
 <p class="muted small">Every creator marked <b>campaign</b>, with the posts made from their videos. Campaigns pay on links you submit, so copy the
   unsubmitted links into the campaign page, then mark them submitted. Type in payouts when they arrive. Earnings = views ÷ 1000 × rate, before fees.</p>
 <div class="grid spend card">

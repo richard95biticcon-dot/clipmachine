@@ -101,3 +101,5 @@ textarea.links { font-family: monospace; font-size: 12px; margin: 6px 0; }
 .card.clip.sel { outline: 2px solid #6b8cff; outline-offset: 2px; }
 kbd { border: 1px solid #555; border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font-size: 11px; }
 @media (hover: none) { .keys { display: none; } }
+.grid.insights { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.inline-form { display: inline; }

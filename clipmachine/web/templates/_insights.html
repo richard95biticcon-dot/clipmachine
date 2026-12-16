@@ -1,0 +1,25 @@
+{% macro insights_card(rep, niche=None) %}
+<section class="card">
+  <h3>🧠 What's working{% if niche %} in {{ niche.name }}{% endif %}</h3>
+  {% if not rep.ready %}
+  <p class="muted small">Learns from your own views once {{ rep.needed }} clips have view numbers ({{ rep.posts_with_views }} so far): which AI scores, posting times, lengths and caption styles actually do best. Free, no AI.</p>
+  {% else %}
+  <p class="muted small">Median views per post over the last 60 days ({{ rep.posts_with_views }} posts). 🏆 = best.</p>
+  <div class="grid insights">
+  {% for i in rep.insights %}
+    <div class="small"><b>{{ i.title }}</b>
+      {% for g in i.groups %}<div class="{{ 'ok-t' if g.best }}">{{ '🏆' if g.best else '·' }} {{ g.label }}: {{ g.median_views|round|int|compact }} <span class="muted">({{ g.posts }})</span></div>{% endfor %}
+      <div class="muted">{{ i.tip }}</div>
+    </div>
+  {% endfor %}
+  </div>
+  {% if niche and rep.suggested_min_score is not none and rep.suggested_min_score != niche.auto_min_score %}
+  <form method="post" action="/niches/{{ niche.id }}/min-score" class="row small">
+    <input type="hidden" name="score" value="{{ rep.suggested_min_score }}">
+    <span>Your data says clips scored {{ rep.suggested_min_score }}+ still do well. Autopilot approves ≥ {{ niche.auto_min_score }} now.</span>
+    <button class="sm">Use {{ rep.suggested_min_score }}</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% endmacro %}

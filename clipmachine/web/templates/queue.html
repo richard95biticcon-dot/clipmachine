@@ -38,6 +38,11 @@
       {% endfor %}
       {% if c.status == 'rendered' %}
         {% if cr and not cr.can_publish %}<div class="small err">Rights are "{{ cr.rights }}": mark the creator campaign/permission/own to publish.</div>{% endif %}
+        {% set L = langs.get(c.id) %}{% if L %}
+        <div class="small">🌐 {% for code, url in L.have.items() %}<a href="{{ url }}" target="_blank" title="Watch the {{ LANGUAGES[code] }} version">{{ code|upper }} ▶</a> {% endfor %}
+          {% if L.busy %}<span class="hint">translating…</span>
+          {% elif L.missing %}<form method="post" action="/clips/{{ c.id }}/translate" class="inline-form"><button class="sm ghost" title="Your pages in {{ L.missing|map('upper')|join(', ') }} get these. Otherwise made automatically when posting.">Make {{ L.missing|map('upper')|join(', ') }} version{{ 's' if L.missing|length > 1 }} <span class="price">~{{ L.cost|usd }}</span></button></form>{% endif %}
+        </div>{% endif %}
         <button onclick="document.getElementById('dlg-{{ c.id }}').showModal()">🚀 Publish…</button>
         {{ pub.dialog('dlg-' ~ c.id, '/clips/' ~ c.id ~ '/publish', accounts, niches, kind='clip', clip=c, default_niche=src.niche_id if src else None) }}
       {% endif %}
@@ -48,4 +53,4 @@
   {% endfor %}
 </div>
 {% endblock %}
-{% block scripts %}{% if clips|selectattr('status', 'in', ['approved','rendering'])|list %}<script>setTimeout(() => { if (!document.querySelector('dialog[open]')) location.reload(); }, 8000);</script>{% endif %}{% endblock %}
+{% block scripts %}{% if clips|selectattr('status', 'in', ['approved','rendering'])|list or langs.values()|selectattr('busy')|list %}<script>setTimeout(() => { if (!document.querySelector('dialog[open]')) location.reload(); }, 8000);</script>{% endif %}{% endblock %}

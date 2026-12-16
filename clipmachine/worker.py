@@ -39,6 +39,13 @@ def _run(job: Job) -> str:
         return str(pipeline.render_clip(job.ref_id))
     if job.kind == "publish_post":
         return pipeline.publish_post(job.ref_id)
+    if job.kind == "translate_clip":
+        from . import translate
+
+        with session() as s:
+            clip = s.get(Clip, job.ref_id)
+        done = [lang for lang in translate.languages_for(clip) if pipeline.render_clip(clip.id, 0, lang=lang)]
+        return "translated: " + (", ".join(done) or "no pages in other languages")
     if job.kind == "rehook_clip":
         return pipeline.rehook_clip(job.ref_id)
     if job.kind == "plan_carousel":

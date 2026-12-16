@@ -27,7 +27,7 @@
 <section class="card">
   <h3>Your pages ({{ accounts|length }})</h3>
   <table>
-    <tr><th></th><th>Page</th><th>Status</th><th>Niche</th><th>Posts/day</th><th></th></tr>
+    <tr><th></th><th>Page</th><th>Status</th><th>Niche · posts/day · language</th><th></th><th></th></tr>
     {% for a in accounts %}{% set ok = account_ready(a) %}
     <tr>
       <td>{% if a.avatar %}<img src="{{ a.avatar }}" class="av" alt="">{% else %}<span class="av ph">{{ a.platform[:2]|upper }}</span>{% endif %}</td>
@@ -38,6 +38,8 @@
         <form method="post" action="/accounts/{{ a.id }}" class="row small">
           <select name="niche_id">{% for n in niches %}<option value="{{ n.id }}" {% if n.id == a.niche_id %}selected{% endif %}>{{ n.name }}</option>{% endfor %}</select>
           <input name="daily_cap" type="number" min="1" max="50" value="{{ a.daily_cap }}" style="width:5em" title="Max posts per day">
+          <select name="language" title="Pages in another language get translated captions, hook, title and caption (AI, ~$0.03 per clip, once per language)">
+            <option value="">🌐 video's language</option>{% for code, label in LANGUAGES.items() %}<option value="{{ code }}" {% if a.language == code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
           <input type="hidden" name="active_present" value="1"><label class="inline"><input type="checkbox" name="active" {% if a.active %}checked{% endif %}> on</label>
           <button class="sm ghost">Save</button>
           <button class="sm ghost" name="action" value="delete" onclick="return confirm('Disconnect {{ a.handle }}?')">✕</button>

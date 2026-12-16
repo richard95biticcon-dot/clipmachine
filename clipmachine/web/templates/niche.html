@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_insights.html" import insights_card %}
 {% block title %}{{ niche.name }} · Clip Machine{% endblock %}
 {% block body %}
 <section class="row between">
@@ -104,6 +105,8 @@
         <button class="sm">Save autopilot</button></div>
     </form>
   </section>
+
+  {{ insights_card(insights, niche) }}
 
   <section class="row between">
     <h2>Source feed</h2>

@@ -101,7 +101,8 @@ def cleanup(days: float | None = None) -> int:
         if c.id in finished and c.render_path:
             video = Path(c.render_path)
             if video.exists() and _old(video, cutoff):
-                for f in (video, video.with_suffix(".jpg"), video.with_suffix(".ass")):
+                extra = list(video.parent.glob(f"{video.stem}_*.*"))  # A/B hook + translated versions
+                for f in [video, video.with_suffix(".jpg"), video.with_suffix(".ass"), *extra]:
                     if f.exists():
                         freed += _remove(f)
                 with session() as s:  # the video is gone: don't offer it in the queue any more

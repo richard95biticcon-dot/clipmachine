@@ -458,7 +458,7 @@ def drop_variant_renders(clip_id: int) -> int:
     return n
 
 
-def render_clip(clip_id: int, variant: int = 0) -> Path:
+def render_clip(clip_id: int, variant: int = 0, lang: str = "") -> Path:
     """Render a clip. variant > 0 renders the same clip with an alternative hook (A/B test) without touching
     the clip's status."""
     with session() as s:
@@ -470,7 +470,16 @@ def render_clip(clip_id: int, variant: int = 0) -> Path:
         niche = s.get(Niche, src.niche_id)
     hooks = clip_hooks(clip)
     hook = hooks[variant] if 0 <= variant < len(hooks) else clip.hook
-    if variant == 0:
+    emphasis = tuple(e.strip() for e in clip.emphasis.split(",") if e.strip())
+    lines: list = []
+    if lang:  # a translated version for pages in another language
+        from . import translate
+
+        tr = translate.get(clip.id, lang)
+        hook = tr["hooks"][variant] if 0 <= variant < len(tr["hooks"]) else (tr["hooks"] or [hook])[0]
+        emphasis, lines = tuple(tr["emphasis"]), [tuple(x) for x in tr["lines"]]
+    side = bool(variant or lang)  # an extra version: the clip's own status and file stay as they are
+    if not side:
         clip.status, clip.error = "rendering", ""
         _save(clip)
 
@@ -483,7 +492,7 @@ def render_clip(clip_id: int, variant: int = 0) -> Path:
         sec_start = max(0.0, clip.start - pad)
         section = wd / f"clip{clip.id}_section.mp4"
         reuse = [p for p in wd.glob(f"clip{clip.id}_section.*") if p.suffix in (".mp4", ".mkv", ".webm")]
-        input_path = reuse[0] if variant and reuse else download_section(src.url, sec_start, clip.end + pad, section)
+        input_path = reuse[0] if side and reuse else download_section(src.url, sec_start, clip.end + pad, section)
         offset = sec_start
     words = [Word(w.start - offset, w.end - offset, w.text) for w in all_words if w.end > clip.start and w.start < clip.end]
     if clip.captions and not words:
@@ -493,23 +502,28 @@ def render_clip(clip_id: int, variant: int = 0) -> Path:
         except RuntimeError as e:
             log.warning("rendering clip %s without captions: %s", clip.id, e)
 
-    out = variant_path(clip.id, variant)
+    if lang:
+        from .translate import lang_path
+
+        out = lang_path(clip.id, lang, variant)
+    else:
+        out = variant_path(clip.id, variant)
     spec = RenderSpec(
         input_path=input_path, output_path=out, start=clip.start - offset, end=clip.end - offset, words=words,
         hook=hook, layout=clip.layout, crop_x=clip.crop_x,
         facecam_rect=creator.facecam_rect if creator else "", captions=clip.captions, tighten=clip.tighten,
         zoom=clip.zoom, caption_style=clip.caption_style or (niche.caption_style if niche else "karaoke"),
-        emphasis=tuple(e.strip() for e in clip.emphasis.split(",") if e.strip()),
-        watermark=niche.watermark if niche else "",
+        emphasis=emphasis, watermark=niche.watermark if niche else "",
+        caption_lines=[(a - offset, b - offset, t) for a, b, t in lines],
     )
     render(spec)
-    if variant:
+    if side:
         return out
     if clip.layout == "auto":
         clip.crop_x = spec.crop_x  # what auto chose (the layout stays "auto" so re-renders decide again)
     clip.render_path, clip.status = str(out), "rendered"
     _save(clip)
-    for old in settings.renders_dir.glob(f"clip_{clip.id}_v*.*"):  # alternative hooks get re-rendered on demand
+    for old in settings.renders_dir.glob(f"clip_{clip.id}_*.*"):  # A/B + translated versions: re-rendered on demand
         old.unlink(missing_ok=True)
     if src.kind == "capture":
         from . import notify
@@ -578,18 +592,29 @@ def publish_post(post_id: int) -> str:
     if _defer_if_capped(post, account):
         return "deferred"
 
+    hooks = clip_hooks(clip)
+    variant = post.hook_variant if post.hook_variant < len(hooks) else 0
+    hook_used = hooks[variant]  # the idea tested, in the clip's own language (A/B results group by it)
+    from . import translate
+
+    if translate.needs_translation(account.language):  # this page speaks another language
+        tr = translate.get(clip.id, account.language)
+        vpath = translate.lang_path(clip.id, account.language, variant)
+        if not vpath.exists():
+            render_clip(clip.id, variant, lang=account.language)
+        clip = clip.model_copy(update={
+            "render_path": str(vpath), "hook": tr["hooks"][variant] if variant < len(tr["hooks"]) else clip.hook,
+            "title": tr["title"], "caption_text": tr["caption"], "context_note": tr["context_note"]})
+    elif variant:  # A/B test: this page gets the clip with an alternative hook
+        vpath = variant_path(clip.id, variant)
+        if not vpath.exists():
+            render_clip(clip.id, variant)
+        clip = clip.model_copy(update={"render_path": str(vpath), "hook": hooks[variant]})
     tags = list(dict.fromkeys(t.lstrip("#") for t in (clip.hashtags + " " + (niche.default_hashtags if niche else "")).replace(",", " ").split() if t))
     credit = f"🎥 {creator.name}" if creator else (f"🎥 {src.channel}" if src.channel else "")
     description = "\n\n".join(x for x in (clip.caption_text, clip.context_note, credit) if x)
-    if post.hook_variant:  # A/B test: this page gets the clip with an alternative hook
-        hooks = clip_hooks(clip)
-        if post.hook_variant < len(hooks):
-            vpath = variant_path(clip.id, post.hook_variant)
-            if not vpath.exists():
-                render_clip(clip.id, post.hook_variant)
-            clip = clip.model_copy(update={"render_path": str(vpath), "hook": hooks[post.hook_variant]})
     post.status = "publishing"
-    post.hook_used = clip.hook
+    post.hook_used = hook_used
     _save(post)
     result = _guarded(post, lambda: get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags))
     post.status, post.external_url, post.error = result.status, result.external_url, ""

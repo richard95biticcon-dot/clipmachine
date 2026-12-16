@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_insights.html" import insights_card %}
 {% block body %}
 <section class="row between">
   <h1>Niches</h1>
@@ -78,6 +79,8 @@
   </table>
   {% else %}<p class="muted small">Views show up here once you post (YouTube and Instagram update automatically every 3 hours; type in views for other platforms on the Posts page).</p>{% endif %}
 </section>
+
+{{ insights_card(insights) }}
 
 {% if hook_tests %}
 <section class="card">

@@ -93,6 +93,7 @@ class Account(SQLModel, table=True):
     page_id: str = ""  # Instagram: the linked Facebook Page (used to host carousel images)
     avatar: str = ""
     daily_cap: int = 3
+    language: str = ""  # "" = the video's own language; "es", "pt"...: posts get translated captions + hook
     active: bool = True
     created_at: datetime = Field(default_factory=utcnow)
 
@@ -268,6 +269,17 @@ class CarouselSlide(SQLModel, table=True):
     status: str = "pending"  # pending | rendered | failed
     render_path: str = ""
     error: str = ""
+
+
+class Translation(SQLModel, table=True):
+    """A clip's subtitles, hooks, title and caption in another language (paid once, reused for every page)."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    clip_id: int = Field(index=True)
+    lang: str
+    key: str = ""  # fingerprint of what was translated: a changed clip gets a fresh translation
+    data_json: str = "{}"
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class ApiUsage(SQLModel, table=True):
