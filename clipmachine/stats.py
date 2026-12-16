@@ -146,14 +146,19 @@ def hook_tests(limit: int = 8) -> list[dict]:
         clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_(list(by_clip)))).all()} if by_clip else {}
     out = []
     for cid, ps in by_clip.items():
-        if len({p.hook_variant for p in ps}) < 2 or cid not in clips:
+        if cid not in clips:
             continue
         hooks = clip_hooks(clips[cid])
+        by_hook: dict[str, list[Post]] = {}
+        for p in ps:
+            text = p.hook_used or (hooks[p.hook_variant] if p.hook_variant < len(hooks) else "?")
+            by_hook.setdefault(text, []).append(p)
+        if len(by_hook) < 2:
+            continue
         rows = []
-        for v in sorted({p.hook_variant for p in ps}):
-            vp = [p for p in ps if p.hook_variant == v]
+        for text, vp in sorted(by_hook.items(), key=lambda kv: min(p.hook_variant for p in kv[1])):
             views = sum(p.views for p in vp)
-            rows.append({"variant": v, "hook": hooks[v] if v < len(hooks) else "?", "posts": len(vp), "views": views,
+            rows.append({"variant": min(p.hook_variant for p in vp), "hook": text, "posts": len(vp), "views": views,
                          "avg": views / len(vp)})
         best = max(rows, key=lambda r: r["avg"])
         for r in rows:

@@ -39,6 +39,8 @@ def _run(job: Job) -> str:
         return str(pipeline.render_clip(job.ref_id))
     if job.kind == "publish_post":
         return pipeline.publish_post(job.ref_id)
+    if job.kind == "rehook_clip":
+        return pipeline.rehook_clip(job.ref_id)
     if job.kind == "plan_carousel":
         from .carousel import plan_and_render
 

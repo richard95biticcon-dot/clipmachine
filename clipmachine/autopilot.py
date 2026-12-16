@@ -83,7 +83,7 @@ def after_analysis(source_id: int) -> int:
         if not niche or not niche.autopilot or src.kind == "capture":
             return 0
         clips = s.exec(select(Clip).where(Clip.source_id == source_id, Clip.status == "suggested",
-                                          Clip.score >= niche.auto_min_score)
+                                          Clip.score >= niche.auto_min_score, Clip.duplicate_of == None)  # noqa: E711
                        .order_by(Clip.score.desc()).limit(niche.auto_per_source)).all()
         for c in clips:
             c.status, c.auto = "approved", True

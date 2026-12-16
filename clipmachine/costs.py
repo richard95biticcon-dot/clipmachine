@@ -56,6 +56,11 @@ def estimate_carousel(duration_seconds: float) -> float:
     return cost_of(int(d * TOKENS_PER_VIDEO_SECOND + 2_000), 4_000)
 
 
+def estimate_rehook(clip_seconds: float = 60) -> float:
+    """Fresh hooks for one clip: its short transcript in, a few lines out."""
+    return cost_of(int(clip_seconds * TOKENS_PER_VIDEO_SECOND + 1_500), 1_500)
+
+
 def estimate_live_moment() -> float:
     return cost_of(int(90 * TOKENS_PER_VIDEO_SECOND + PROMPT_OVERHEAD_TOKENS), OUTPUT_TOKENS_LIVE)
 
@@ -144,5 +149,5 @@ def summary() -> dict[str, Any]:
     }
 
 
-__all__ = ["BudgetExceeded", "check_budget", "cost_of", "estimate_analyze", "estimate_carousel", "estimate_live_moment", "record",
+__all__ = ["BudgetExceeded", "check_budget", "cost_of", "estimate_analyze", "estimate_carousel", "estimate_live_moment", "estimate_rehook", "record",
            "spent_on_source", "spent_today", "summary", "usd"]

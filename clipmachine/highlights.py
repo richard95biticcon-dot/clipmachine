@@ -305,3 +305,53 @@ def pick_clips(
         if all(_iou(c, k) < 0.4 for k in kept):
             kept.append(c)
     return kept[: req.max_clips]
+
+
+# --- re-hook: fresh hook ideas for one clip (cheap: one short transcript) ---------------
+
+REHOOK_PROMPT = """You write the on-screen hook text for short vertical clips (Shorts, Reels, TikTok).
+The hook is shown during the first seconds and decides whether a scrolling viewer stays.
+
+Write hooks that:
+- are <= 8 words, plain words, no hashtags, at most one emoji
+- each take a different angle: stakes ("He bet everything on..."), curiosity gap ("Nobody expected what he said next"),
+  outcome/number first ("$2M gone in 6 months"), or a direct question to the viewer
+- stay faithful to what is actually said in the clip: never invent quotes, numbers or events
+- differ clearly from the hooks we already tried
+"""
+
+REHOOK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "hooks": {"type": "array", "items": {"type": "string"}, "description": "3 new hooks, best first"},
+        "emphasis": {"type": "array", "items": {"type": "string"},
+                     "description": "2-4 words from the transcript to color in the captions"},
+    },
+    "required": ["hooks", "emphasis"],
+    "additionalProperties": False,
+}
+
+
+def rehook_prompt(title: str, transcript: str, tried: list[str], niche: str = "", winners: str = "") -> str:
+    parts = [f"Niche: {niche}" if niche else "", f"Clip title: {title}", f"Clip transcript:\n{transcript[:6000]}",
+             "Hooks we already tried (write different ones):\n" + "\n".join(f"- {h}" for h in tried if h)]
+    if winners:
+        parts.append("Our best-performing clips in this niche (learn the pattern, don't copy):\n" + winners)
+    return "\n\n".join(p for p in parts if p)
+
+
+def rehook(title: str, transcript: str, tried: list[str], niche: str = "", winners: str = "",
+           call=None) -> tuple[list[str], list[str], dict]:
+    """Returns (new hooks, emphasis words, billed usage)."""
+    from .llm import structured_call
+
+    call = call or (lambda s, u, sch: structured_call(s, u, sch, max_tokens=4000))
+    data, usage = call(REHOOK_PROMPT, rehook_prompt(title, transcript, tried, niche, winners), REHOOK_SCHEMA)
+    seen = {h.strip().lower() for h in tried if h}
+    hooks = []
+    for h in data.get("hooks", []):
+        h = " ".join(str(h).split())[:80]
+        if h and h.lower() not in seen:
+            seen.add(h.lower())
+            hooks.append(h)
+    return hooks[:3], [str(w).strip() for w in data.get("emphasis", []) if str(w).strip()][:4], usage

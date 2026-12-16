@@ -145,6 +145,7 @@ class Clip(SQLModel, table=True):
     caption_style: str = ""  # "" = the niche's style
     emphasis: str = ""  # comma-separated key words to color
     alt_hooks: str = ""  # one alternative hook per line (A/B tests across pages)
+    duplicate_of: Optional[int] = None  # an earlier clip with (almost) the same words
     caption_text: str = ""  # post caption / description
     hashtags: str = ""
     # suggested -> approved -> rendering -> rendered | rejected | failed
@@ -177,6 +178,7 @@ class Post(SQLModel, table=True):
     submitted: bool = False  # submitted to the creator's clipping campaign
     paid_usd: float = 0.0  # payout received for this post
     hook_variant: int = 0  # which on-screen hook this post used (0 = main, 1+ = A/B alternatives)
+    hook_used: str = ""  # the exact hook text this post went out with (A/B results survive hook edits)
     created_at: datetime = Field(default_factory=utcnow)
     posted_at: Optional[datetime] = None
 

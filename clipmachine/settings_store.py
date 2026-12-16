@@ -45,6 +45,11 @@ SECTIONS: list[tuple[str, list[Field]]] = [
         Field("META_LOGIN_CONFIG_ID", "Meta Login for Business config ID", "only if your Meta app uses configurations"),
         Field("CM_POST_WINDOW", "Posting hours", "scheduled posts land between these hours, e.g. 9-23"),
     ]),
+    ("Use from your phone", [
+        Field("CM_PHONE_ACCESS", "Phone access on home Wi-Fi", "restart after changing; Windows may ask to allow network access: click Allow",
+              choices=("", "on")),
+        Field("CM_APP_PASSWORD", "App password", "asked when you open the app on your phone", secret=True),
+    ]),
     ("Notifications (phone)", [
         Field("CM_DISCORD_WEBHOOK", "Discord webhook URL", "Server settings → Integrations → Webhooks → New → Copy URL", secret=True),
         Field("CM_TELEGRAM_BOT_TOKEN", "Telegram bot token", "@BotFather → /newbot", secret=True),

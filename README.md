@@ -114,6 +114,16 @@ page and **Approve all ≥ score** on a video page. Two analyses/renders run in 
 - **⚙ Settings page**: every key and option from `.env`, edited in the app (restart to apply).
 - **📈 Results**: views refresh every 3 hours (YouTube, Instagram), estimated campaign earnings per post and per month.
 - **💾 Cleanup**: old downloads, audio and renders of posted clips are deleted after `CM_KEEP_DAYS` days.
+- **⚠ Repeat detection**: a suggestion whose words match a clip you already made in the niche (re-uploads, the
+  same story told twice) is marked "possible repeat"; autopilot skips it.
+- **✨ New hooks** (~$0.01–0.04 per clip): AI writes 3 fresh hooks with different angles; they become the clip's A/B
+  hooks. A/B results remember the exact hook each post used, so editing hooks later doesn't scramble them.
+- **Keyboard review** on a video page: `J`/`K` next/previous clip, `P` preview, `A` approve, `X` reject, `E` edit,
+  `H` new hooks.
+- **📱 Use it from your phone** (same Wi-Fi): Settings → "Use from your phone": turn it on, set an app password,
+  restart. The Settings page then shows the address to open on your phone (e.g. `http://192.168.1.20:8000`).
+  Without a password the app only answers this computer. Windows may ask to allow Python through the firewall:
+  allow it for **Private** networks only.
 
 ## Live clipping
 

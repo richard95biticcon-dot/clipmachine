@@ -7,11 +7,21 @@ import logging
 import os
 
 
+def pick_host(requested: str | None) -> str:
+    """Only open to the home network when phone access is on AND an app password protects it."""
+    if requested:
+        return requested
+    phone = os.environ.get("CM_PHONE_ACCESS", "").lower() in ("on", "1", "yes", "true")
+    if phone and not os.environ.get("CM_APP_PASSWORD"):
+        print("Phone access needs a password: set CM_APP_PASSWORD in Settings. Staying on this computer only.")
+    return "0.0.0.0" if phone and os.environ.get("CM_APP_PASSWORD") else "127.0.0.1"
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="clipmachine")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="web dashboard + background worker")
-    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--host", default=None, help="default 127.0.0.1; 0.0.0.0 when phone access is on (CM_PHONE_ACCESS=on)")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--no-worker", action="store_true", help="run the worker separately")
     s.add_argument("--no-live", action="store_true", help="run the live watcher separately")
@@ -33,6 +43,9 @@ def main() -> None:
             os.environ["CM_RUN_WORKER"] = "0"
         if args.no_live:
             os.environ["CM_RUN_LIVE"] = "0"
+        from .config import settings as _s  # noqa: F401  (loads .env)
+
+        args.host = pick_host(args.host)
         uvicorn.run("clipmachine.web.app:app", host=args.host, port=args.port)
     elif args.cmd == "worker":
         import threading

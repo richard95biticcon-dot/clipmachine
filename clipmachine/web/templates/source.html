@@ -5,6 +5,7 @@
 <section class="row between">
   <div>
     <h1>{{ src.title or src.url }}</h1>
+    {% if clips %}<p class="muted small keys">Keys: <kbd>J</kbd>/<kbd>K</kbd> next/previous clip · <kbd>P</kbd> preview · <kbd>A</kbd> approve · <kbd>X</kbd> reject · <kbd>E</kbd> edit · <kbd>H</kbd> new hooks</p>{% endif %}
     <p class="muted small">{{ src.platform }} · {{ src.channel }} {% if src.duration %}· {{ src.duration|ts }}{% endif %} · <span class="st {{ src.status }}">{{ src.status }}</span>
       {% if creator %}· <span class="pill {{ 'ok' if creator.can_publish else 'warn' }}">{{ creator.rights }}</span>{% endif %}
       · <a href="{{ src.url }}" target="_blank" rel="noopener">open original</a></p>
@@ -53,13 +54,17 @@
           <span class="score" title="AI score + audience signals">{{ c.score|round|int }}</span>
           <div>
             <b>{{ c.title or 'Untitled' }}</b>
-            <div class="muted small">{{ c.start|ts }} → {{ c.end|ts }} · {{ c.duration|round|int }}s · {{ c.origin }} · <span class="st {{ c.status }}">{{ c.status }}</span></div>
+            <div class="muted small">{{ c.start|ts }} → {{ c.end|ts }} · {{ c.duration|round|int }}s · {{ c.origin }} · <span class="st {{ c.status }}">{{ c.status }}</span>{% if c.duplicate_of %} · <span class="dup" title="Very similar words to clip #{{ c.duplicate_of }}">⚠ possible repeat</span>{% endif %}</div>
           </div>
         </div>
-        <button class="sm ghost" onclick="preview({{ c.start }}, {{ c.end }})">▶ Preview</button>
+        <button class="sm ghost" data-preview onclick="preview({{ c.start }}, {{ c.end }})" title="Preview (P)">▶ Preview</button>
       </div>
       {% if c.hook %}<div class="hook">"{{ c.hook }}"</div>{% endif %}
-      {% if c.alt_hooks %}<div class="small muted">A/B: {% for h in c.alt_hooks.splitlines() if h.strip() %}"{{ h }}"{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+      <div class="row small">
+        {% if c.alt_hooks %}<span class="muted">A/B: {% for h in c.alt_hooks.splitlines() if h.strip() %}"{{ h }}"{% if not loop.last %} · {% endif %}{% endfor %}</span>{% endif %}
+        {% if c.id in rehooking %}<span class="hint">✨ writing new hooks…</span>
+        {% elif c.status != 'rejected' %}<form method="post" action="/clips/{{ c.id }}/rehook"><button class="sm ghost" title="AI writes 3 fresh hooks with different angles; they become this clip's A/B hooks">✨ New hooks <span class="price">~{{ c.duration|rehook_cost }}</span></button></form>{% endif %}
+      </div>
       {% if c.status == 'rendered' and c.render_path %}
       <details class="small" open><summary class="muted">Rendered clip</summary>
         <video class="rendered" src="{{ media_url(c.render_path) }}" poster="{{ media_url(c.render_path[:-4] ~ '.jpg') }}" controls preload="none"></video></details>
@@ -91,9 +96,9 @@
       </details>
       <div class="row actions">
         {% if c.status in ('suggested','rejected') %}
-          <form method="post" action="/clips/{{ c.id }}"><button name="action" value="approve">✓ Approve & render</button></form>
+          <form method="post" action="/clips/{{ c.id }}"><button name="action" value="approve" data-key="a" title="Approve (A)">✓ Approve & render</button></form>
         {% endif %}
-        {% if c.status == 'suggested' %}<form method="post" action="/clips/{{ c.id }}"><button class="ghost" name="action" value="reject">✕ Reject</button></form>{% endif %}
+        {% if c.status == 'suggested' %}<form method="post" action="/clips/{{ c.id }}"><button class="ghost" name="action" value="reject" data-key="x" title="Reject (X)">✕ Reject</button></form>{% endif %}
         {% if c.status == 'rejected' %}<form method="post" action="/clips/{{ c.id }}"><button class="ghost" name="action" value="restore">Restore</button></form>{% endif %}
         {% if c.status == 'rendered' %}<a class="btn" href="/queue#clip{{ c.id }}">→ Publish</a>{% endif %}
       </div>
@@ -119,6 +124,39 @@
     else { player.src = player.src.split('?')[0] + `?autoplay=1&start=${Math.floor(start)}&end=${Math.ceil(end)}&enablejsapi=1`; }
     window.scrollTo({top: 0, behavior: 'smooth'});
   }
-  {% if src.status in ('queued','analyzing','transcribing') %}setTimeout(() => location.reload(), 6000);{% endif %}
+  {% if src.status in ('queued','analyzing','transcribing') or rehooking %}setTimeout(() => location.reload(), 6000);{% endif %}
+
+  // Keyboard review: J/K move, P preview, A approve, X reject, E edit, H new hooks.
+  const cards = [...document.querySelectorAll('.clips-col .card.clip')];
+  let cur = Math.max(0, cards.findIndex(c => c.id === location.hash.slice(1)));
+  function select(i, scroll = true) {
+    if (!cards.length) return;
+    cur = Math.min(cards.length - 1, Math.max(0, i));
+    cards.forEach((c, j) => c.classList.toggle('sel', j === cur));
+    if (scroll) cards[cur].scrollIntoView({block: 'nearest', behavior: 'smooth'});
+    history.replaceState(null, '', '#' + cards[cur].id);
+  }
+  const KEY = 'cm-next-{{ src.id }}';
+  const saved = sessionStorage.getItem(KEY);
+  sessionStorage.removeItem(KEY);
+  if (saved && cards.some(c => c.id === saved)) select(cards.findIndex(c => c.id === saved));
+  else if (cards.length && location.hash) select(cur);
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
+    const card = cards[cur];
+    const k = e.key.toLowerCase();
+    if (k === 'j') select(cards.some(c => c.classList.contains('sel')) ? cur + 1 : cur);
+    else if (k === 'k') select(cur - 1);
+    else if (!card) return;
+    else if (k === 'p') { select(cur, false); card.querySelector('[data-preview]')?.click(); }
+    else if (k === 'a' || k === 'x') {
+      const b = card.querySelector(`[data-key="${k}"]`);
+      if (b) { sessionStorage.setItem(KEY, (cards[cur + 1] || card).id); b.click(); }
+    }
+    else if (k === 'e') { const d = card.querySelector('details.edit'); if (d) { d.open = !d.open; if (d.open) d.querySelector('input')?.focus(); } }
+    else if (k === 'h') { card.querySelector('form[action$="/rehook"] button')?.click(); }
+    else return;
+    e.preventDefault();
+  });
 </script>
 {% endblock %}

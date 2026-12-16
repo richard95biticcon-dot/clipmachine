@@ -52,6 +52,50 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Clip Machine", lifespan=lifespan)
 
 
+def lan_ip() -> str:
+    """This computer's address on the home network (what a phone on the same Wi-Fi would open)."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("10.255.255.255", 1))  # no packet is sent; just picks the outgoing interface
+            return sk.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+def _is_loopback(host: str | None) -> bool:
+    return host in ("127.0.0.1", "::1", "localhost", "testclient") or (host or "").startswith("127.")
+
+
+@app.middleware("http")
+async def phone_password(request: Request, call_next):
+    """Requests from other devices (your phone) need the app password (browser login prompt)."""
+    client = request.client.host if request.client else None
+    if not _is_loopback(client):
+        import base64
+        import hmac
+
+        from fastapi.responses import PlainTextResponse
+
+        pw = os.environ.get("CM_APP_PASSWORD", "")
+        if not pw:
+            return PlainTextResponse("Set an app password in Settings (on the computer) to use Clip Machine from your phone.",
+                                     status_code=403)
+        auth = request.headers.get("authorization", "")
+        ok = False
+        if auth.lower().startswith("basic "):
+            try:
+                _user, _, given = base64.b64decode(auth[6:]).decode("utf-8").partition(":")
+                ok = hmac.compare_digest(given, pw)
+            except Exception:
+                ok = False
+        if not ok:
+            return PlainTextResponse("Password required", status_code=401,
+                                     headers={"WWW-Authenticate": 'Basic realm="Clip Machine", charset="UTF-8"'})
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def same_site_only(request: Request, call_next):
     """Refuse form posts coming from other websites (they could spend credits or publish while this app is open)."""
@@ -79,6 +123,7 @@ templates.env.filters["ts"] = fmt_ts
 templates.env.filters["ago"] = lambda d: _ago(d)
 templates.env.filters["usd"] = costs.usd
 templates.env.filters["estimate"] = lambda seconds: costs.usd(costs.estimate_analyze(seconds or 0))
+templates.env.filters["rehook_cost"] = lambda seconds: costs.usd(costs.estimate_rehook(seconds or 60))
 
 
 def _compact(n: int | float | None) -> str:
@@ -267,7 +312,9 @@ SETTING_DEFAULTS = {
 def settings_page(request: Request, saved: str | None = None):
     from .. import settings_store as st
 
+    phone_on = os.environ.get("CM_PHONE_ACCESS", "").lower() in ("on", "1", "yes", "true") and os.environ.get("CM_APP_PASSWORD")
     return templates.TemplateResponse(request, "settings.html", {
+        "phone_url": f"http://{lan_ip()}:{request.url.port or 8000}" if phone_on else "",
         "sections": st.SECTIONS, "values": st.current(), "masked": st.masked, "defaults": SETTING_DEFAULTS,
         "saved": None if saved is None else [k for k in saved.split(",") if k],
     })
@@ -643,7 +690,10 @@ def source_page(request: Request, source_id: int):
         creator = s.get(Creator, src.creator_id) if src.creator_id else None
         niche = s.get(Niche, src.niche_id)
         jobs = s.exec(select(Job).where(Job.kind == "analyze_source", Job.ref_id == source_id).order_by(Job.id.desc()).limit(1)).all()
+        rehooking = {j.ref_id for j in s.exec(select(Job).where(Job.kind == "rehook_clip", Job.status.in_(("pending", "running")),
+                                                                 Job.ref_id.in_([c.id for c in clips]))).all()}
     return templates.TemplateResponse(request, "source.html", {
+        "rehooking": rehooking,
         "src": src, "clips": clips, "creator": creator, "niche": niche, "embed": embed_info(src), "job": jobs[0] if jobs else None,
         "spent": costs.spent_on_source(source_id),
         "carousels": _carousels_for(source_id),
@@ -682,16 +732,28 @@ async def approve_top(request: Request, source_id: int):
     return _back(request)
 
 
+@app.post("/clips/{clip_id}/rehook")
+def rehook_clip(request: Request, clip_id: int):
+    _get(Clip, clip_id)
+    enqueue("rehook_clip", clip_id, priority=5)
+    return _back(request)
+
+
 @app.post("/clips/{clip_id}")
 async def update_clip(request: Request, clip_id: int):
     f = await _form(request)
     action = f.get("action", "save")
     with session() as s:
         c = s.get(Clip, clip_id)
+        old_alts = c.alt_hooks
         for k in ("title", "hook", "context_note", "caption_text", "hashtags", "layout", "caption_style", "emphasis",
                   "alt_hooks"):
             if k in f:
                 setattr(c, k, f[k])
+        if c.alt_hooks.strip() != (old_alts or "").strip():
+            from ..pipeline import drop_variant_renders
+
+            drop_variant_renders(clip_id)
         if f.get("start"):
             c.start = parse_ts(f["start"])
         if f.get("end"):

@@ -210,6 +210,38 @@ def transcribe_regions(audio: Path, regions: list[tuple[float, float]], wd: Path
     return words
 
 
+def _shingles(text: str, n: int = 3) -> set:
+    toks = re.findall(r"[a-z0-9']+", (text or "").lower())
+    return {" ".join(toks[i:i + n]) for i in range(max(0, len(toks) - n + 1))}
+
+
+def similarity(a: str, b: str) -> float:
+    """How much two transcripts overlap (0..1): shared word 3-grams over the shorter one. Re-uploads and repeats score high."""
+    sa, sb = _shingles(a), _shingles(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / min(len(sa), len(sb))
+
+
+def mark_duplicates(niche_id: int, clip_ids: list[int], threshold: float = 0.6) -> int:
+    """Flag new clips that repeat a moment already clipped in this niche (approved, rendered or posted)."""
+    with session() as s:
+        src_ids = [x.id for x in s.exec(select(Source).where(Source.niche_id == niche_id)).all()]
+        older = s.exec(select(Clip).where(Clip.source_id.in_(src_ids), Clip.id.not_in(clip_ids),
+                                          Clip.status.in_(("approved", "rendering", "rendered", "archived")))).all()
+        fresh = s.exec(select(Clip).where(Clip.id.in_(clip_ids))).all()
+        flagged = 0
+        for c in fresh:
+            best = max(older, key=lambda o: similarity(c.transcript, o.transcript), default=None)
+            if best is not None and similarity(c.transcript, best.transcript) >= threshold:
+                c.duplicate_of = best.id
+                c.reason = f"⚠ Repeats clip #{best.id} (\"{best.title[:40]}\"). " + c.reason
+                s.add(c)
+                flagged += 1
+        s.commit()
+    return flagged
+
+
 def niche_winners(niche_id: int, limit: int = 5) -> str:
     """Top clips by views across this niche's posts, as short lines for the clip-picker prompt."""
     with session() as s:
@@ -226,9 +258,41 @@ def niche_winners(niche_id: int, limit: int = 5) -> str:
     for cid, p in sorted(best.items(), key=lambda kv: kv[1].views, reverse=True)[:limit]:
         c = clips[cid]
         hooks = clip_hooks(c)
-        hook = hooks[p.hook_variant] if p.hook_variant < len(hooks) else c.hook  # the hook that actually won
+        hook = p.hook_used or (hooks[p.hook_variant] if p.hook_variant < len(hooks) else c.hook)  # the hook that won
         lines.append(f"- {p.views:,} views · {int(c.duration)}s · title \"{c.title}\" · hook \"{hook}\"")
     return "\n".join(lines)
+
+
+def rehook_clip(clip_id: int, call=None) -> str:
+    """Ask Claude for fresh hooks for one clip; they become the clip's A/B alternatives (main hook stays)."""
+    from .errors import LLMError
+
+    costs.check_budget()
+    with session() as s:
+        clip = s.get(Clip, clip_id)
+        if clip is None:
+            raise ValueError(f"clip {clip_id} not found")
+        src = s.get(Source, clip.source_id)
+        niche = s.get(Niche, src.niche_id) if src else None
+    try:
+        hooks, emphasis, usage = highlights.rehook(clip.title, clip.transcript, clip_hooks(clip),
+                                                   niche.name if niche else "",
+                                                   niche_winners(niche.id) if niche else "", call=call)
+    except LLMError as e:
+        costs.record("rehook", clip.source_id, e.usage)
+        raise
+    cost = costs.record("rehook", clip.source_id, usage)
+    if not hooks:
+        return "no new hooks"
+    drop_variant_renders(clip_id)
+    with session() as s:
+        c = s.get(Clip, clip_id)
+        c.alt_hooks = "\n".join(hooks)
+        if not c.emphasis and emphasis:
+            c.emphasis = ", ".join(emphasis)
+        s.add(c)
+        s.commit()
+    return f"{len(hooks)} new hooks ({costs.usd(cost)})"
 
 
 def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
@@ -290,6 +354,8 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
         src.status = "ready"
         s.add(src)
         s.commit()
+        new_ids = [c.id for c in s.exec(select(Clip).where(Clip.source_id == src.id, Clip.status == "suggested")).all()]
+    mark_duplicates(src.niche_id, new_ids)
     from . import autopilot
 
     autopilot.after_analysis(src.id)
@@ -378,6 +444,18 @@ def clip_hooks(clip: Clip) -> list[str]:
 
 def variant_path(clip_id: int, variant: int) -> Path:
     return settings.renders_dir / (f"clip_{clip_id}.mp4" if variant == 0 else f"clip_{clip_id}_v{variant}.mp4")
+
+
+def drop_variant_renders(clip_id: int) -> int:
+    """The alternative hooks changed: old A/B videos show the old text, so delete them (re-rendered when needed)."""
+    n = 0
+    for f in settings.renders_dir.glob(f"clip_{clip_id}_v*.*"):
+        try:
+            f.unlink()
+            n += 1
+        except OSError:
+            pass
+    return n
 
 
 def render_clip(clip_id: int, variant: int = 0) -> Path:
@@ -511,6 +589,7 @@ def publish_post(post_id: int) -> str:
                 render_clip(clip.id, post.hook_variant)
             clip = clip.model_copy(update={"render_path": str(vpath), "hook": hooks[post.hook_variant]})
     post.status = "publishing"
+    post.hook_used = clip.hook
     _save(post)
     result = _guarded(post, lambda: get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags))
     post.status, post.external_url, post.error = result.status, result.external_url, ""

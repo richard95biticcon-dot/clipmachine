@@ -90,3 +90,14 @@ video.rendered { width: 200px; aspect-ratio: 9/16; border-radius: 8px; backgroun
 .cal-item { background: var(--panel2); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 2px; border-left: 3px solid var(--line); }
 .cal-item.st-posted, .cal-item.st-exported { border-left-color: var(--ok); } .cal-item.st-queued { border-left-color: var(--warn); } .cal-item.st-failed { border-left-color: var(--err); }
 textarea.links { font-family: monospace; font-size: 12px; margin: 6px 0; }
+@media (max-width: 700px) {
+  .top { flex-wrap: wrap; gap: 8px; padding: 10px 12px; } .top nav { flex-wrap: wrap; gap: 10px; } #jobstatus { width: 100%; }
+  main { padding: 12px; } .source { flex-wrap: wrap; } .source img, .thumb-ph { width: 100%; }
+  .row { flex-wrap: wrap; } h1 { font-size: 22px; } .top .brand { width: 100%; }
+  .player iframe { background: #000; } input, select, textarea, button { font-size: 16px; }
+  .qclip { flex-direction: column; } .qclip video, .vph { width: 100%; max-width: 320px; }
+}
+.dup { color: #f3cf6b; }
+.card.clip.sel { outline: 2px solid #6b8cff; outline-offset: 2px; }
+kbd { border: 1px solid #555; border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font-size: 11px; }
+@media (hover: none) { .keys { display: none; } }

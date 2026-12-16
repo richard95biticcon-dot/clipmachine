@@ -3,6 +3,7 @@
 {% block body %}
 <h1>⚙ Settings</h1>
 <p class="muted small">Saved to the <code>.env</code> file in your clipmachine folder. Secrets are never shown again: leave a secret blank to keep it.</p>
+{% if phone_url %}<div class="card hint small">📱 On your phone (same Wi-Fi), open <b>{{ phone_url }}</b> and log in with any name + your app password.</div>{% endif %}
 {% if saved is not none %}
 <div class="card banner {{ 'ok-b' if saved else '' }}">{% if saved %}✅ Saved {{ saved|join(', ') }}. <b>Restart to apply:</b> click the black window, press Ctrl+C, then double-click start.bat.{% else %}Nothing changed.{% endif %}</div>
 {% endif %}
