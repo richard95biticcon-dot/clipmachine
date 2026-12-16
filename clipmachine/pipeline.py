@@ -172,6 +172,24 @@ def transcribe_regions(audio: Path, regions: list[tuple[float, float]], wd: Path
     return words
 
 
+def niche_winners(niche_id: int, limit: int = 5) -> str:
+    """Top clips by views across this niche's posts, as short lines for the clip-picker prompt."""
+    with session() as s:
+        src_ids = [x.id for x in s.exec(select(Source).where(Source.niche_id == niche_id)).all()]
+        if not src_ids:
+            return ""
+        clips = {c.id: c for c in s.exec(select(Clip).where(Clip.source_id.in_(src_ids))).all()}
+        posts = s.exec(select(Post).where(Post.clip_id.in_(list(clips)), Post.views > 0)).all()
+    best: dict[int, int] = {}
+    for p in posts:
+        best[p.clip_id] = max(best.get(p.clip_id, 0), p.views)
+    lines = []
+    for cid, views in sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:limit]:
+        c = clips[cid]
+        lines.append(f"- {views:,} views · {int(c.duration)}s · title \"{c.title}\" · hook \"{c.hook}\"")
+    return "\n".join(lines)
+
+
 def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
     with session() as s:
         src = s.get(Source, source_id)
@@ -206,6 +224,7 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
         max_clips=settings.candidates_per_source,
         min_seconds=settings.min_clip_seconds,
         max_seconds=settings.max_clip_seconds,
+        winners=niche_winners(src.niche_id),
     )
     try:
         cands = picker(pick_req)

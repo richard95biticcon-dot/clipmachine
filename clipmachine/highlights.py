@@ -117,6 +117,7 @@ class PickRequest:
     max_clips: int = 8
     min_seconds: int = 15
     max_seconds: int = 90
+    winners: str = ""  # our best-performing past clips in this niche (learning loop)
     usage: dict = field(default_factory=dict)  # filled by pick_clips: total billed tokens
 
 
@@ -185,6 +186,8 @@ def _build_user_prompt(req: PickRequest, w0: float, w1: float, n: int) -> str:
         parts.append(f"What performs in this niche:\n{req.niche_style}")
     if req.campaign_rules:
         parts.append(f"Campaign rules the clips must follow:\n{req.campaign_rules}")
+    if req.winners:
+        parts.append("Our best-performing clips in this niche so far (learn the pattern, don't copy them):\n" + req.winners)
     if peaks:
         parts.append(
             "Audience/audio signals in this part (strong hints, not orders):\n"

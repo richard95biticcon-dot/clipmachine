@@ -59,6 +59,10 @@
         <button class="sm ghost" onclick="preview({{ c.start }}, {{ c.end }})">▶ Preview</button>
       </div>
       {% if c.hook %}<div class="hook">"{{ c.hook }}"</div>{% endif %}
+      {% if c.status == 'rendered' and c.render_path %}
+      <details class="small" open><summary class="muted">Rendered clip</summary>
+        <video class="rendered" src="{{ media_url(c.render_path) }}" poster="{{ media_url(c.render_path[:-4] ~ '.jpg') }}" controls preload="none"></video></details>
+      {% endif %}
       {% if c.reason %}<div class="small"><span class="muted">Why:</span> {{ c.reason }}</div>{% endif %}
       {% if c.transcript %}<details class="small"><summary class="muted">Transcript</summary><p class="transcript">{{ c.transcript }}</p></details>{% endif %}
       {% if c.error %}<div class="err small trunc">{{ c.error }}</div>{% endif %}

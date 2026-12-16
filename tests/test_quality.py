@@ -140,3 +140,31 @@ def test_tighten_pauses(sample_video, tmp_path):
     spec = RenderSpec(sample_video, tmp_path / "t.mp4", 0.5, 7.5, words, hook="h", layout="blur", tighten=True)
     render(spec)
     assert float(probe(tmp_path / "t.mp4")["format"]["duration"]) < 4.5 and "tightened" in spec.note
+
+
+def test_learning_loop_feeds_winners_to_picker(sample_video):
+    from clipmachine.db import Account, Clip, Niche, Post, Source, session
+    from clipmachine.highlights import PickRequest, _build_user_prompt
+    from clipmachine.transcript import save_words
+
+    with session() as s:
+        n = Niche(name="Learn", style_prompt="x")
+        s.add(n); s.commit(); s.refresh(n)
+        src = Source(niche_id=n.id, url=str(sample_video), meta_json='{"rights": "own"}')
+        s.add(src); s.commit(); s.refresh(src)
+        a = Account(niche_id=n.id, platform="tiktok", handle="@x")
+        s.add(a); s.commit(); s.refresh(a)
+        hit = Clip(source_id=src.id, start=0, end=20, title="He quit live", hook="HE QUIT")
+        flop = Clip(source_id=src.id, start=30, end=40, title="Boring part", hook="meh")
+        s.add(hit); s.add(flop); s.commit(); s.refresh(hit); s.refresh(flop)
+        s.add(Post(clip_id=hit.id, account_id=a.id, status="posted", views=120_000))
+        s.add(Post(clip_id=flop.id, account_id=a.id, status="posted", views=300))
+        s.commit()
+    w = pipeline.niche_winners(n.id)
+    assert w.index("He quit live") < w.index("Boring part") and "120,000 views" in w
+    req = PickRequest(words=[Word(0, 1, "hi")], source_title="t", winners=w)
+    assert "best-performing clips" in _build_user_prompt(req, 0, 10, 3)
+    seen = {}
+    save_words([Word(1 + i * 0.5, 1.4 + i * 0.5, "w") for i in range(40)], pipeline.work_dir(src.id) / "words.json")
+    pipeline.analyze_source(src.id, picker=lambda r: seen.setdefault("w", r.winners) and [])
+    assert "He quit live" in seen["w"]

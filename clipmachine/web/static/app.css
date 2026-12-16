@@ -81,3 +81,4 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .conn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
 code { word-break: break-all; } .autopilot.on { border-color: #1f6b44; }
 .checklist { margin: 6px 0 0; padding-left: 4px; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+video.rendered { width: 200px; aspect-ratio: 9/16; border-radius: 8px; background: #000; margin-top: 6px; }
