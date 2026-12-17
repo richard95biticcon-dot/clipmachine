@@ -69,10 +69,21 @@ def _save(obj) -> None:
         s.commit()
 
 
+def credit_line(src: Source, creator: Optional[Creator], rights: str) -> str:
+    name = creator.name if creator else src.channel
+    if rights == "cc_by":  # the license requires credit: name, source and license
+        return f"🎥 {name or 'Original video'} · {src.url} (CC BY)"
+    return f"🎥 {name}" if name else ""
+
+
 def source_rights(src: Source, creator: Optional[Creator]) -> str:
-    if creator:
+    """The creator's rights, else this video's own (e.g. Creative Commons). A blocked creator is never clipped."""
+    if creator and (creator.rights == "blocked" or creator.rights in RIGHTS):
         return creator.rights
-    return src.meta.get("rights", "unverified")
+    per_video = src.meta.get("rights", "unverified")
+    if per_video in RIGHTS:
+        return per_video
+    return creator.rights if creator else per_video
 
 
 # --- 1. Analyze -----------------------------------------------------------------
@@ -616,7 +627,7 @@ def publish_post(post_id: int) -> str:
             render_clip(clip.id, variant)
         clip = clip.model_copy(update={"render_path": str(vpath), "hook": hooks[variant]})
     tags = list(dict.fromkeys(t.lstrip("#") for t in (clip.hashtags + " " + (niche.default_hashtags if niche else "")).replace(",", " ").split() if t))
-    credit = f"🎥 {creator.name}" if creator else (f"🎥 {src.channel}" if src.channel else "")
+    credit = credit_line(src, creator, rights)
     description = "\n\n".join(x for x in (clip.caption_text, clip.context_note, credit) if x)
     post.status = "publishing"
     post.hook_used = hook_used
@@ -687,6 +698,8 @@ def _publish_carousel_post(post: Post, account: Account) -> str:
     if _defer_if_capped(post, account):
         return "deferred"
     credit = (creator.name if creator else src.channel) or ""
+    if source_rights(src, creator) == "cc_by":
+        credit = f"{credit or 'original video'} · {src.url} (CC BY)"
     caption = "\n\n".join(x for x in (car.caption_text, f"Credit: {credit}" if credit else "",
                                        " ".join(f"#{t}" for t in car.hashtags.split() if t)) if x)
     post.status = "publishing"

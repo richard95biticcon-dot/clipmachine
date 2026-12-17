@@ -18,7 +18,7 @@ from sqlmodel import func, select
 from ..config import settings
 from .. import costs
 from ..carousel import carousel_signals
-from ..db import (LAYOUTS, PUBLISH_PLATFORMS, RIGHTS, RIGHTS_ALL, Account, Carousel, CarouselSlide, Clip, Creator, Job,
+from ..db import (LAYOUTS, PUBLISH_PLATFORMS, RIGHTS, RIGHTS_ALL, RIGHTS_LABELS, Account, Carousel, CarouselSlide, Clip, Creator, Job,
                   LiveEvent, Niche, Post, Source, Suggestion, engine, enqueue, session, utcnow)
 from ..presets import PRESETS
 from ..publish import PUBLISHERS
@@ -177,8 +177,21 @@ from ..render import CAPTION_STYLES  # noqa: E402
 templates.env.globals.update(carousel_hint=_carousel_hint, media_url=_media_url, account_ready=_ready,
                              CAPTION_STYLES=CAPTION_STYLES)
 templates.env.filters["local"] = _local
+def _rights_of(src: Source, creator: Creator | None) -> str:
+    from ..pipeline import source_rights
+
+    return source_rights(src, creator)
+
+
+def _evidence(creator: Creator):
+    from ..permissions import evidence
+
+    return evidence(creator)
+
+
 templates.env.globals.update(RIGHTS=RIGHTS, RIGHTS_ALL=RIGHTS_ALL, LAYOUTS=LAYOUTS, PUBLISHERS=PUBLISHERS,
-                             PUBLISH_PLATFORMS=PUBLISH_PLATFORMS, PRESETS=PRESETS)
+                             PUBLISH_PLATFORMS=PUBLISH_PLATFORMS, PRESETS=PRESETS, RIGHTS_LABELS=RIGHTS_LABELS,
+                             rights_of=_rights_of, evidence=_evidence)
 
 
 def _ago(d: datetime | None) -> str:
@@ -399,15 +412,22 @@ def niche_page(request: Request, niche_id: int, show: str = "active"):
         "suggest_running": sg.is_running(niche_id), "suggest_errors": sg.last_errors(niche_id),
         "quota": sg.quota_estimate(len(sg.terms_for(niche))), "per_hour": costs.estimate_analyze(3600),
         **_autopilot_context(niche, sources, cmap),
+        "checking_permissions": bool(_pending_jobs("check_permissions", niche_id)),
     })
+
+
+def _pending_jobs(kind: str, ref_id: int) -> int:
+    with session() as s:
+        return len(s.exec(select(Job).where(Job.kind == kind, Job.ref_id == ref_id, Job.status.in_(("pending", "running")))).all())
 
 
 def _autopilot_context(niche: Niche, sources: list, cmap: dict) -> dict:
     from .. import autopilot, insights
 
+    from ..pipeline import source_rights
+
     eligible = [s for s in sources if s.status == "new" and s.kind in ("vod", "upload", "clip")
-                and ((cmap.get(s.creator_id) and cmap[s.creator_id].rights in RIGHTS)
-                     or (not s.creator_id and s.meta.get("rights") in RIGHTS))]
+                and source_rights(s, cmap.get(s.creator_id)) in RIGHTS]
     return {
         "eligible_new": len(eligible), "eligible_cost": sum(costs.estimate_analyze(s.duration) for s in eligible),
         "direct_pages": len(autopilot.direct_accounts(niche.id)), "autopilot_ceiling": autopilot.daily_cost_ceiling(niche),
@@ -420,7 +440,15 @@ async def run_suggest(request: Request, niche_id: int):
     from ..discovery.suggest import start_background as start_suggest
 
     f = await _form(request)
-    start_suggest(niche_id, f.get("query", ""))
+    start_suggest(niche_id, f.get("query", ""), cc=f.get("cc") == "1")
+    return _back(request)
+
+
+@app.post("/niches/{niche_id}/check-permissions")
+def check_permissions(request: Request, niche_id: int):
+    """Free: read every creator's channel text for clipping permission + find Creative Commons videos."""
+    _get(Niche, niche_id)
+    enqueue("check_permissions", niche_id, priority=5)
     return _back(request)
 
 
@@ -434,8 +462,15 @@ def add_suggestion(request: Request, sid: int):
         exists = s.exec(select(Creator).where(Creator.niche_id == x.niche_id, Creator.platform == x.platform,
                                               Creator.channel_ref == x.channel_ref)).first()
         if exists is None and x.channel_ref:
+            from ..permissions import CAMPAIGN_LINK
+
+            link = CAMPAIGN_LINK.search(x.permission_quote or "")
             s.add(Creator(niche_id=x.niche_id, name=x.channel or x.channel_ref, platform=x.platform,
-                          channel_ref=x.channel_ref, rights="unverified"))
+                          channel_ref=x.channel_ref, rights="unverified", permission_hint=x.permission,
+                          permission_evidence=json.dumps({"verdict": x.permission, "quote": x.permission_quote,
+                                                          "where": "channel description",
+                                                          "campaign_url": link.group(0) if link else ""})
+                          if x.permission else ""))
         for same in s.exec(select(Suggestion).where(Suggestion.niche_id == x.niche_id,
                                                     Suggestion.channel_ref == x.channel_ref,
                                                     Suggestion.kind.in_(("channel", "live")))).all():
@@ -471,7 +506,9 @@ def analyze_suggestion(sid: int):
         if src is None:
             src = Source(niche_id=x.niche_id, creator_id=creator.id if creator else None, url=x.ref, platform=x.platform,
                          title=x.title, channel=x.channel, thumbnail=x.thumbnail, duration=x.duration, viewers=x.views,
-                         discovered_via=f"search:{x.query}", meta_json=json.dumps({"rights": "unverified"}))
+                         discovered_via=f"search:{x.query}",
+                         meta_json=json.dumps({"rights": "cc_by" if x.license == "creativeCommon" else "unverified",
+                                               "license": x.license or None}))
         src.status, src.error = "queued", ""
         x.status = "added"
         s.add(src)
@@ -527,6 +564,8 @@ async def update_creator(request: Request, creator_id: int):
         if f.get("action") == "delete":
             s.delete(c)
         else:
+            if f.get("rights") and f["rights"] not in RIGHTS_ALL:
+                raise HTTPException(400, "unknown rights")
             for k in ("name", "channel_ref", "rights", "campaign_url", "campaign_rules", "default_layout", "facecam_rect"):
                 if k in f:
                     setattr(c, k, f[k])
@@ -659,6 +698,11 @@ async def add_source(request: Request, niche_id: int):
             s.add(src)
             s.commit()
             s.refresh(src)
+    if platform == "youtube" and not src.creator_id:
+        from ..permissions import mark_creative_commons
+
+        mark_creative_commons(niche_id)  # free: a video licensed Creative Commons can be posted with credit
+        src = _get(Source, src.id)
     if f.get("analyze", "on") == "on":
         src.status = "queued"
         with session() as s:
@@ -1388,10 +1432,11 @@ def analyze_all(request: Request, niche_id: int):
         creators = {c.id: c for c in s.exec(select(Creator).where(Creator.niche_id == niche_id)).all()}
         rows = s.exec(select(Source).where(Source.niche_id == niche_id, Source.status == "new",
                                            Source.kind.in_(("vod", "upload", "clip")))).all()
+        from ..pipeline import source_rights
+
         ids = []
         for src in rows:
-            c = creators.get(src.creator_id)
-            if (c and c.rights in RIGHTS) or (not c and src.meta.get("rights") in RIGHTS):
+            if source_rights(src, creators.get(src.creator_id)) in RIGHTS:
                 src.status = "queued"
                 s.add(src)
                 ids.append(src.id)

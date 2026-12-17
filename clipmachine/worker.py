@@ -39,6 +39,12 @@ def _run(job: Job) -> str:
         return str(pipeline.render_clip(job.ref_id))
     if job.kind == "publish_post":
         return pipeline.publish_post(job.ref_id)
+    if job.kind == "check_permissions":
+        from .permissions import check_niche
+
+        r = check_niche(job.ref_id, force=True)
+        return (f"{r['yes']} say yes, {r['no']} say no, {r['none']} say nothing; "
+                f"{r['cc_videos']} Creative Commons video(s) marked")
     if job.kind == "translate_clip":
         from . import translate
 

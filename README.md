@@ -88,6 +88,20 @@ Without the optional keys, discovery falls back to YouTube RSS. Pasting URLs, an
 
 Every page has a niche, a posts-per-day limit and an on/off switch.
 
+## Who can we clip? (rights)
+
+Every creator (or single video) has a rights label. Only these can be posted: **campaign** (they pay clippers, e.g.
+Content Rewards / Whop), **permission** (they said yes), **own**, **public domain**, **Creative Commons** (free with
+credit). **unverified** = not confirmed yet, can't be posted; **blocked** = never clipped. Found automatically (free):
+
+- **Creative Commons videos**: YouTube says when an uploader licensed a video CC BY. Those videos are marked 🆓 and can
+  be posted; the credit line (name + link + "CC BY") is added for you. **🆓 Free-to-clip videos** on the niche page
+  searches only such videos.
+- **What creators say**: **🔎 Who allows clipping?** (also weekly during discovery) reads each creator's channel
+  description and recent video descriptions (YouTube) or bio (Twitch) for "feel free to clip", clipping-program and
+  Content Rewards / Whop links (🟢) or "no reuploads" (🔴), and shows the exact quote. One click confirms
+  (✓ permission / ✓ campaign / Block). It never grants rights by itself: a misread sentence could get your page struck.
+
 ## Publishing
 
 - **🚀 Publish…** on a clip (Publish queue) or a carousel opens a dialog: tick the pages (any niche; pages that

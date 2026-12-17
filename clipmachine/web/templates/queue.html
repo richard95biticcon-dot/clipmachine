@@ -29,7 +29,7 @@
     <div class="qbody">
       <b>{% if src and src.kind == 'capture' %}<span class="pill live">● LIVE</span> {% endif %}{% if c.auto %}<span class="pill" title="approved by autopilot">🤖</span> {% endif %}{{ c.title or 'Untitled' }}</b>
       <div class="muted small">{{ c.duration|round|int }}s · <a href="/sources/{{ c.source_id }}#clip{{ c.id }}">{{ (src.title if src else '')[:50] }}</a>
-        {% if cr %}· <span class="pill {{ 'ok' if cr.can_publish else 'warn' }}">{{ cr.rights }}</span>{% endif %}</div>
+        {% set rt = rights_of(src, cr) if src else 'unverified' %}· <span class="pill {{ 'ok' if rt in RIGHTS else 'warn' }}" title="{{ RIGHTS_LABELS.get(rt, rt) }}">{{ '🆓 CC BY' if rt == 'cc_by' else rt }}</span></div>
       {% for p in posted.get(c.id, []) %}{% set a = amap.get(p.account_id) %}
         <div class="small">→ {{ a.platform if a else '?' }} {{ a.handle if a else '' }}: <span class="st {{ p.status }}">{{ p.status }}</span>
           {% if p.status == 'queued' and p.scheduled_at %}<span class="muted">{{ p.scheduled_at|local }}</span>{% endif %}
@@ -37,7 +37,7 @@
           {% if p.error %}<div class="err small trunc" title="{{ p.error }}">{{ p.error }}</div>{% endif %}</div>
       {% endfor %}
       {% if c.status == 'rendered' %}
-        {% if cr and not cr.can_publish %}<div class="small err">Rights are "{{ cr.rights }}": mark the creator campaign/permission/own to publish.</div>{% endif %}
+        {% if rt not in RIGHTS %}<div class="small err">{% if rt == 'blocked' %}This creator is blocked: don't post their clips.{% else %}Not allowed to post yet ("{{ rt }}"): on the niche page, click 🔎 Who allows clipping?, or mark the creator campaign / permission / own.{% endif %}</div>{% endif %}
         {% set L = langs.get(c.id) %}{% if L %}
         <div class="small">🌐 {% for code, url in L.have.items() %}<a href="{{ url }}" target="_blank" title="Watch the {{ LANGUAGES[code] }} version">{{ code|upper }} ▶</a> {% endfor %}
           {% if L.busy %}<span class="hint">translating…</span>

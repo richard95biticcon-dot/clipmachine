@@ -16,6 +16,7 @@ from sqlmodel import select
 
 from . import costs
 from .db import RIGHTS, Account, Clip, Creator, Niche, Post, Source, enqueue, session
+from .pipeline import source_rights
 
 log = logging.getLogger(__name__)
 TYPICAL_VIDEO_SECONDS = 90 * 60
@@ -53,7 +54,7 @@ def tick() -> list[str]:
             if room <= 0:
                 break
             c = creators.get(src.creator_id)
-            if not c or c.rights not in RIGHTS:
+            if source_rights(src, c) not in RIGHTS:
                 continue
             try:
                 costs.check_budget()

@@ -164,6 +164,12 @@ def discover_niche(niche_id: int) -> dict:
         report["errors"].append(f"twitch: {e}")
     if any(c.platform == "kick" for c in creators):
         report["warnings"].append("Kick: auto-discovery not wired yet; paste Kick VOD URLs manually")
+    try:  # free: weekly re-read of each creator's channel text + Creative Commons licenses of new videos
+        from ..permissions import check_niche
+
+        report["permissions"] = check_niche(niche_id)
+    except Exception as e:  # noqa: BLE001 - never let this break discovery
+        log.warning("permission check failed: %s", e)
     return report
 
 

@@ -498,7 +498,9 @@ def export_carousel(carousel_id: int) -> Path:
         creator = s.get(Creator, src.creator_id) if src.creator_id else None
         slides = s.exec(select(CarouselSlide).where(CarouselSlide.carousel_id == car.id)
                         .order_by(CarouselSlide.position)).all()
-    rights = creator.rights if creator else src.meta.get("rights", "unverified")
+    from .pipeline import source_rights
+
+    rights = source_rights(src, creator)
     if rights not in RIGHTS:
         raise PermissionError(f"No clipping rights recorded for this creator ({rights}). Mark them campaign/permission/own first.")
     missing = [s.position for s in slides if s.status != "rendered" or not Path(s.render_path).exists()]
@@ -512,6 +514,8 @@ def export_carousel(carousel_id: int) -> Path:
         ext = Path(sl.render_path).suffix
         shutil.copyfile(sl.render_path, folder / f"{i:02d}_{sl.kind}{ext}")
     credit = (creator.name if creator else src.channel) or ""
+    if rights == "cc_by":
+        credit = f"{credit or 'original video'} · {src.url} (CC BY)"
     tags = " ".join(f"#{t}" for t in car.hashtags.split() if t)
     caption = "\n\n".join(x for x in (car.caption_text, f"Credit: {credit}" if credit else "", tags) if x)
     (folder / "caption.txt").write_text(caption + "\n", encoding="utf-8")

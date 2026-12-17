@@ -7,7 +7,7 @@
     <h1>{{ src.title or src.url }}</h1>
     {% if clips %}<p class="muted small keys">Keys: <kbd>J</kbd>/<kbd>K</kbd> next/previous clip · <kbd>P</kbd> preview · <kbd>A</kbd> approve · <kbd>X</kbd> reject · <kbd>E</kbd> edit · <kbd>H</kbd> new hooks</p>{% endif %}
     <p class="muted small">{{ src.platform }} · {{ src.channel }} {% if src.duration %}· {{ src.duration|ts }}{% endif %} · <span class="st {{ src.status }}">{{ src.status }}</span>
-      {% if creator %}· <span class="pill {{ 'ok' if creator.can_publish else 'warn' }}">{{ creator.rights }}</span>{% endif %}
+      {% set rt = rights_of(src, creator) %}· <span class="pill {{ 'ok' if rt in RIGHTS else 'warn' }}" title="{{ RIGHTS_LABELS.get(rt, rt) }}">{{ '🆓 CC BY' if rt == 'cc_by' else rt }}</span>
       · <a href="{{ src.url }}" target="_blank" rel="noopener">open original</a></p>
     {% if spent %}<p class="small">AI cost for this video so far: <b>{{ spent|usd }}</b></p>{% endif %}
     {% if carousels %}<p class="small">📚 Carousels from this video: {% for c in carousels %}<a href="/carousels/{{ c.id }}">{{ c.title[:40] or ('#' ~ c.id) }}</a> <span class="st {{ c.status }}">{{ c.status }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}

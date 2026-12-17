@@ -67,30 +67,41 @@ def wrong_language(snippet: dict) -> bool:
     return bool(lang and settings.language and not lang.startswith(settings.language.lower()))
 
 
-def youtube_search(niche_id: int, term: str) -> int:
+def youtube_search(niche_id: int, term: str, cc: bool = False) -> int:
+    """cc=True: only Creative Commons videos (free to clip with credit), from the last year, no channel search."""
+    from ..permissions import read_signal
+
     found = 0
-    chans = _yt_get("search", {"part": "snippet", "type": "channel", "q": term, "maxResults": 10,
-                               "regionCode": settings.region, "relevanceLanguage": settings.language})
-    since = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    vids = _yt_get("search", {"part": "snippet", "type": "video", "q": term, "maxResults": 12, "order": "viewCount",
-                              "videoDuration": "long", "publishedAfter": since, "regionCode": settings.region,
-                              "relevanceLanguage": settings.language})
+    chans = {} if cc else _yt_get("search", {"part": "snippet", "type": "channel", "q": term, "maxResults": 10,
+                                             "regionCode": settings.region, "relevanceLanguage": settings.language})
+    since = (datetime.now(timezone.utc) - timedelta(days=365 if cc else 30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    params = {"part": "snippet", "type": "video", "q": term, "maxResults": 12, "order": "viewCount",
+              "videoDuration": "long", "publishedAfter": since, "regionCode": settings.region,
+              "relevanceLanguage": settings.language}
+    if cc:
+        params.update(videoLicense="creativeCommon", videoDuration="any", maxResults=25)
+    vids = _yt_get("search", params)
     video_ids = [it["id"]["videoId"] for it in vids.get("items", []) if it.get("id", {}).get("videoId")]
     kept_video_channels: list[str] = []
     if video_ids:
-        details = _yt_get("videos", {"part": "snippet,statistics,contentDetails", "id": ",".join(video_ids)})
+        details = _yt_get("videos", {"part": "snippet,statistics,contentDetails,status", "id": ",".join(video_ids)})
         for v in details.get("items", []):
             sn, st = v["snippet"], v.get("statistics", {})
             if wrong_language(sn):
                 continue
+            duration = iso_duration(v.get("contentDetails", {}).get("duration", ""))
+            if cc and duration < 4 * 60:
+                continue  # Shorts / trailers aren't worth clipping
             kept_video_channels.append(sn.get("channelId", ""))
             live = sn.get("liveBroadcastContent") == "live"
             _upsert(niche_id, "youtube", "live" if live else "video", f"https://www.youtube.com/watch?v={v['id']}",
                     title=sn.get("title", ""), channel=sn.get("channelTitle", ""), channel_ref=sn.get("channelId", ""),
                     thumbnail=sn.get("thumbnails", {}).get("medium", {}).get("url", ""),
-                    views=int(st.get("viewCount", 0) or 0),
-                    duration=iso_duration(v.get("contentDetails", {}).get("duration", "")), query=term)
+                    views=int(st.get("viewCount", 0) or 0), duration=duration, query=term,
+                    license=v.get("status", {}).get("license", ""))
             found += 1
+    if cc:
+        return found
     channel_ids = list(dict.fromkeys(
         [it["id"]["channelId"] for it in chans.get("items", []) if it.get("id", {}).get("channelId")]
         + [c for c in kept_video_channels if c]
@@ -104,7 +115,9 @@ def youtube_search(niche_id: int, term: str) -> int:
                 continue
             subs = int(st.get("subscriberCount", 0) or 0)
             note = "has a top video this month" if c["id"] in top_video_channels else ""
+            sig = read_signal([("channel description", sn.get("description", ""))])
             _upsert(niche_id, "youtube", "channel", c["id"], title=sn.get("title", ""), channel=sn.get("title", ""),
+                    permission=sig.verdict if sig.verdict != "none" else "", permission_quote=sig.quote,
                     channel_ref=c["id"], thumbnail=sn.get("thumbnails", {}).get("default", {}).get("url", ""),
                     subscribers=subs, views=int(st.get("viewCount", 0) or 0),
                     detail=f"{int(st.get('videoCount', 0) or 0):,} videos" + (f" · {note}" if note else ""), query=term)
@@ -137,7 +150,7 @@ def twitch_search(niche_id: int, term: str, client: tw.TwitchClient) -> int:
     return found
 
 
-def suggest_for_niche(niche_id: int, query: str = "") -> dict:
+def suggest_for_niche(niche_id: int, query: str = "", cc: bool = False) -> dict:
     with session() as s:
         niche: Optional[Niche] = s.get(Niche, niche_id)
     report = {"found": 0, "errors": [], "terms": []}
@@ -149,15 +162,15 @@ def suggest_for_niche(niche_id: int, query: str = "") -> dict:
         if settings.twitch_client_id and settings.twitch_client_secret else None
     if not settings.youtube_api_key:
         report["errors"].append("YouTube search skipped: add YOUTUBE_API_KEY to .env")
-    if client is None:
+    if client is None and not cc:
         report["errors"].append("Twitch search skipped: add TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET to .env")
     for term in terms:
         if settings.youtube_api_key:
             try:
-                report["found"] += youtube_search(niche_id, term)
+                report["found"] += youtube_search(niche_id, term, cc=cc)
             except Exception as e:
                 report["errors"].append(f"{term}: {e}")
-        if client is not None:
+        if client is not None and not cc:
             try:
                 report["found"] += twitch_search(niche_id, term, client)
             except Exception as e:
@@ -165,7 +178,7 @@ def suggest_for_niche(niche_id: int, query: str = "") -> dict:
     return report
 
 
-def start_background(niche_id: int, query: str = "") -> bool:
+def start_background(niche_id: int, query: str = "", cc: bool = False) -> bool:
     """Run a search without blocking the page. False if one is already running for this niche."""
     with _lock:
         if niche_id in _running:
@@ -174,7 +187,7 @@ def start_background(niche_id: int, query: str = "") -> bool:
 
     def run() -> None:
         try:
-            report = suggest_for_niche(niche_id, query)
+            report = suggest_for_niche(niche_id, query, cc=cc)
             _errors[niche_id] = report["errors"]
         except Exception as e:
             log.exception("suggestion search failed")

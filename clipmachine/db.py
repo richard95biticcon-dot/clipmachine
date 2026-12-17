@@ -28,8 +28,17 @@ def utcnow() -> datetime:
 PLATFORMS = ("youtube", "twitch", "kick", "tiktok", "instagram", "other")
 PUBLISH_PLATFORMS = ("youtube", "tiktok", "instagram")
 # Rights you hold to clip a creator. Only these may be published.
-RIGHTS = ("campaign", "permission", "own", "public_domain")
-RIGHTS_ALL = RIGHTS + ("unverified",)
+RIGHTS = ("campaign", "permission", "own", "public_domain", "cc_by")
+RIGHTS_ALL = RIGHTS + ("unverified", "blocked")
+RIGHTS_LABELS = {
+    "campaign": "campaign: they pay clippers",
+    "permission": "permission: they said yes",
+    "own": "own: your content",
+    "public_domain": "public domain",
+    "cc_by": "Creative Commons: free with credit",
+    "unverified": "unverified: can't post yet",
+    "blocked": "blocked: never clip",
+}
 LAYOUTS = ("auto", "blur", "crop", "stack")  # auto = center on the speaker's face, else blur
 
 
@@ -70,6 +79,9 @@ class Creator(SQLModel, table=True):
     default_layout: str = "auto"
     live_clip: bool = False  # record + auto-clip this creator while they are live
     active: bool = True
+    permission_hint: str = ""  # yes | no | none: what their channel text says about clipping (permissions.py)
+    permission_evidence: str = ""  # JSON: the quote and where it was found
+    permission_checked_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=utcnow)
 
     @property
@@ -231,6 +243,9 @@ class Suggestion(SQLModel, table=True):
     duration: float = 0.0
     detail: str = ""
     query: str = ""
+    license: str = ""  # YouTube videos: creativeCommon | youtube
+    permission: str = ""  # channels: yes | no (what their description says about clipping)
+    permission_quote: str = ""
     status: str = "new"  # new | added | dismissed
     updated_at: datetime = Field(default_factory=utcnow)
 
