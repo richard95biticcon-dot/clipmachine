@@ -122,9 +122,16 @@ def check_tiktok() -> Check:
             "grant_type": "client_credentials"}, headers={"Content-Type": "application/x-www-form-urlencoded"})
     except requests.RequestException as e:
         return Check(name, "fail", f"Could not reach TikTok: {e}")
-    if not r.ok or "access_token" not in (r.json() if r.headers.get("content-type", "").startswith("application/json") else {}):
-        return Check(name, "fail", "TikTok rejected the Client key / secret: copy them again from developers.tiktok.com → "
-                                   "Manage apps → your app (the app must be approved, not just saved as a draft).")
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if "access_token" not in data:
+        if data.get("error") in ("invalid_client", "invalid_client_key", "invalid_client_secret") or r.status_code == 401:
+            return Check(name, "fail", "TikTok rejected the Client key / secret: copy them again from developers.tiktok.com "
+                                       "→ Manage apps → your app (sandbox keys and live keys are different).")
+        return Check(name, "warn", "TikTok didn't confirm the keys this way (normal for some apps): click Connect TikTok "
+                                   "on the Connections page to be sure.")
     from sqlmodel import select
 
     from .db import Account, session

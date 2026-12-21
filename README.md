@@ -85,9 +85,11 @@ Without the optional keys, discovery falls back to YouTube RSS. Pasting URLs, an
   `{CM_BASE_URL}/oauth/meta/callback`, put `META_APP_ID` / `META_APP_SECRET` in `.env`. Development mode is enough for
   your own Pages.
 - **TikTok**: Connect TikTok → TikTok sign-in → clips upload by themselves. One-time setup: create a **Desktop** app at
-  developers.tiktok.com with **Login Kit** + **Content Posting API** (scopes `user.info.basic`, `user.info.profile`,
-  `video.list`, `video.upload`), redirect URI `{CM_BASE_URL}/oauth/tiktok/callback`, submit it for review, then put
-  `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` in Settings. Two modes (`CM_TIKTOK_MODE`):
+  developers.tiktok.com with **Login Kit** + **Content Posting API** + **Display API** (scopes `user.info.basic`,
+  `video.upload`, and optionally `user.info.profile` + `video.list` for your @handle and view counts), redirect URI
+  `{CM_BASE_URL}/oauth/tiktok/callback`, submit it for review, then put `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET`
+  in Settings. To try it before approval, use the app's **Sandbox** keys with your account added as a target user.
+  Two modes (`CM_TIKTOK_MODE`):
   - `inbox` (default, works right away): each clip lands in the TikTok app as a draft. TikTok notifies you; tap it,
     paste the caption (sent to your phone too, and a Copy button on the Posts page) and Post. Public, one tap per clip.
     TikTok allows 5 waiting drafts per account per day. Once you post, the next view refresh links the post and

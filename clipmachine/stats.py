@@ -124,13 +124,18 @@ def refresh_all(max_age_days: int = 30) -> int:
                 n += int(refresh_instagram(p, a))
             except Exception as e:  # noqa: BLE001 - a network hiccup on one post must not stop the others
                 log.info("Instagram refresh failed for post %s: %s", p.id, e)
-        elif a and a.publisher == "tiktok_api" and p.external_id:
-            from .publish import tiktok
+    from .publish import tiktok
 
-            try:
-                n += int(tiktok.refresh(p, a))
-            except Exception as e:  # noqa: BLE001 - one account's problem must not stop the others
-                log.info("TikTok refresh failed for post %s: %s", p.id, e)
+    by_account: dict[int, list] = {}
+    for p in posts:
+        a = accounts.get(p.account_id)
+        if a and a.publisher == "tiktok_api" and p.external_id:
+            by_account.setdefault(a.id, []).append(p)
+    for aid, tposts in by_account.items():
+        try:
+            n += tiktok.refresh_account(accounts[aid], tposts)
+        except Exception as e:  # noqa: BLE001 - one account's problem must not stop the others
+            log.info("TikTok refresh failed for %s: %s", accounts[aid].handle, e)
     log.info("stats: refreshed %s post(s)", n)
     return n
 

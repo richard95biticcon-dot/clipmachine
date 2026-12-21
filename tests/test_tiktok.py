@@ -4,9 +4,10 @@ A fake TikTok API built from the Content Posting API docs stands in for open.tik
 """
 import dataclasses
 import hashlib
+from datetime import datetime, timedelta, timezone
 import json
 import time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -47,6 +48,12 @@ class FakeTikTok:
         self.init_error = None
         self.options = ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"]
         self.n = 0
+        self.open_id = f"openid-{id(self)}"  # a fresh TikTok account per test
+        self.scope = "user.info.basic,user.info.profile,video.list,video.upload,video.publish"
+        self.app_scopes = set(self.scope.split(","))  # what the developer app was approved for
+        self.status_errors = []  # HTTP codes to return from status/fetch before answering normally
+        self.put_plan = []  # per PUT: "ok" | "conn" (network error) | 503 | "lost-reply" (received, but answer lost)
+        self.video_query_sizes = []
 
     def post(self, url, data=None, json=None, headers=None, timeout=None, params=None):
         self._only_tiktok(url)
@@ -57,12 +64,15 @@ class FakeTikTok:
             if data["grant_type"] == "authorization_code":
                 assert data["code"] == "good-code" and data["code_verifier"] and data["redirect_uri"].endswith("/oauth/tiktok/callback")
             elif data["grant_type"] == "refresh_token":
-                assert data["refresh_token"] == "rft"
+                assert data["refresh_token"] in ("rft", "revoked")
+            assert data["client_key"] == "ck" and data["client_secret"] == "cs"
+            if data["grant_type"] == "refresh_token" and data["refresh_token"] == "revoked":
+                return Resp({"error": "invalid_grant", "error_description": "Refresh token is invalid or expired."}, 400)
             self.n += 1
-            tok = f"act.{self.n}"
+            tok = f"act.{id(self)}.{self.n}"
             self.tokens[tok] = True
-            return Resp({"access_token": tok, "expires_in": 86400, "open_id": "openid-1", "refresh_token": "rft",
-                         "refresh_expires_in": 31536000, "scope": "user.info.basic,video.upload", "token_type": "Bearer"})
+            return Resp({"access_token": tok, "expires_in": 86400, "open_id": self.open_id, "refresh_token": "rft",
+                         "refresh_expires_in": 31536000, "scope": self.scope, "token_type": "Bearer"})
         self._auth(headers)
         if path in ("/v2/post/publish/inbox/video/init/", "/v2/post/publish/video/init/"):
             if self.init_error:
@@ -73,7 +83,10 @@ class FakeTikTok:
             assert si["total_chunk_count"] == 1 or 5 * MB <= si["chunk_size"] <= 64 * MB
             direct = path == "/v2/post/publish/video/init/"
             if direct:
-                assert json["post_info"]["privacy_level"] in self.options
+                pi = json["post_info"]
+                assert pi["privacy_level"] in self.options and pi["brand_content_toggle"] is False
+                assert len(pi["title"].encode("utf-16-le")) // 2 <= 2200
+            assert headers["Content-Type"].startswith("application/json")
             pid = f"v_{'pub' if direct else 'inbox'}_file~v2.{len(self.uploads) + 1}"
             up = f"https://open-upload.tiktokapis.com/video/?upload_id={len(self.uploads) + 1}"
             self.uploads[up] = {"size": si["video_size"], "chunk": si["chunk_size"], "received": 0, "publish_id": pid,
@@ -81,6 +94,9 @@ class FakeTikTok:
             self.status.setdefault(pid, ["PROCESSING_UPLOAD", "PUBLISH_COMPLETE" if direct else "SEND_TO_USER_INBOX"])
             return ok({"publish_id": pid, "upload_url": up})
         if path == "/v2/post/publish/status/fetch/":
+            if self.status_errors:
+                code = self.status_errors.pop(0)
+                return err("internal_error" if code >= 500 else "rate_limit_exceeded", code)
             seq = self.status[json["publish_id"]]
             st = seq.pop(0) if len(seq) > 1 else seq[0]
             data = {"status": st}
@@ -90,8 +106,14 @@ class FakeTikTok:
         if path == "/v2/post/publish/creator_info/query/":
             return ok({"creator_username": "bizclips", "privacy_level_options": self.options, "max_video_post_duration_sec": 600})
         if path == "/v2/video/query/":
-            assert params["fields"] == "id,view_count,like_count"
-            return ok({"videos": [{"id": json["filters"]["video_ids"][0], "view_count": 12345, "like_count": 678}]})
+            if "video.list" not in self.scope:
+                return err("scope_not_authorized", 401)
+            assert set(params["fields"].split(",")) >= {"id", "view_count", "like_count"}
+            ids = json["filters"]["video_ids"]
+            assert len(ids) <= 20
+            self.video_query_sizes.append(len(ids))
+            return ok({"videos": [{"id": int(i), "view_count": 12345, "like_count": 678,
+                                   "share_url": f"https://www.tiktok.com/@bizclips/video/{i}"} for i in ids]})
         raise AssertionError(path)
 
     def get(self, url, headers=None, timeout=None, params=None):
@@ -99,12 +121,34 @@ class FakeTikTok:
         path = urlparse(url).path
         self._auth(headers)
         if path == "/v2/user/info/":
-            return ok({"user": {"open_id": "openid-1", "display_name": "Biz Clips", "username": "bizclips",
-                                "avatar_url": "https://p16.tiktokcdn.com/a.jpg"}})
+            if "username" in params["fields"] and "user.info.profile" not in self.scope:
+                return err("scope_not_authorized", 401)
+            user = {"open_id": self.open_id, "display_name": "Biz Clips", "avatar_url": "https://p16.tiktokcdn.com/a.jpg"}
+            if "username" in params["fields"]:
+                user["username"] = "bizclips"
+            return ok({"user": user})
         raise AssertionError(path)
 
     def put(self, url, data=None, headers=None, timeout=None):
+        import requests
+
+        plan = self.put_plan.pop(0) if self.put_plan else "ok"
+        if plan == "conn":
+            raise requests.ConnectionError("connection reset")
+        if plan == 503:
+            return Resp({}, 503)
         up = self.uploads[url]
+        first_b = int(headers["Content-Range"].removeprefix("bytes ").split("-")[0])
+        if first_b < up["received"]:  # a chunk TikTok already has
+            r = Resp({}, 416)
+            r.headers = {"Content-Range": f"bytes 0-{up['received'] - 1}/{up['size']}"}
+            return r
+        if plan == "lost-reply":
+            self._put_store(up, headers, data)
+            raise requests.ConnectionError("reply lost")
+        return self._put_store(up, headers, data)
+
+    def _put_store(self, up, headers, data):
         first, rest = headers["Content-Range"].removeprefix("bytes ").split("-")
         last, total = rest.split("/")
         assert int(first) == up["received"], "chunks must arrive in order"
@@ -150,11 +194,13 @@ def _connect(fake):
         verifier = tiktok._pending[q["state"][0]][0]
         assert q["code_challenge"] == [hashlib.sha256(verifier.encode()).hexdigest()]  # TikTok desktop: hex SHA-256
         r = client.get(f"/oauth/tiktok/callback?code=good-code&state={q['state'][0]}", follow_redirects=False)
-        assert "connected=@bizclips" in r.headers["location"]
+        assert "connected=@bizclips" in unquote(r.headers["location"])
         assert "expired" in client.get(f"/oauth/tiktok/callback?code=good-code&state={q['state'][0]}",
                                        follow_redirects=False).headers["location"]  # a state works once
     with session() as s:
-        a = s.exec(select(Account).where(Account.publisher == "tiktok_api")).one()
+        a = s.exec(select(Account).where(Account.publisher == "tiktok_api", Account.external_id == fake.open_id)).one()
+        a.daily_cap = 10
+        s.add(a); s.commit(); s.refresh(a)
     return n, a
 
 
@@ -172,7 +218,7 @@ def test_connect_draft_post_then_live_with_views(fake, sample_video, monkeypatch
     sent = []
     monkeypatch.setattr(notify, "send", lambda text, wait=False: sent.append(text))
     n, a = _connect(fake)
-    assert a.handle == "@bizclips" and a.external_id == "openid-1" and a.token_file and a.avatar
+    assert a.handle == "@bizclips" and a.external_id == fake.open_id and a.token_file and a.avatar
     assert check.test_account(a) == (True, "TikTok OK: @bizclips. Clips arrive in your TikTok inbox as drafts: tap the notification and Post.")
     clip = _clip(n, sample_video)
     with session() as s:
@@ -209,8 +255,10 @@ def test_tokens_refresh_and_friendly_errors(fake, sample_video):
     with session() as s:
         p = Post(clip_id=clip.id, account_id=a.id)
         s.add(p); s.commit(); s.refresh(p)
-    with pytest.raises(Exception, match="5 unposted drafts"):
-        pipeline.publish_post(p.id)
+    assert pipeline.publish_post(p.id) == "deferred"  # TikTok said "not now": waits for tomorrow, doesn't fail
+    with session() as s:
+        p = s.get(Post, p.id)
+    assert p.status == "queued" and "5 unposted drafts" in p.error and p.scheduled_at.date() > datetime.now(timezone.utc).date() - timedelta(days=1)
 
 
 def test_direct_mode_privacy_and_post(fake, sample_video, monkeypatch):
@@ -220,7 +268,7 @@ def test_direct_mode_privacy_and_post(fake, sample_video, monkeypatch):
     clip = _clip(n, sample_video)
     fake.options = ["FOLLOWER_OF_CREATOR", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"]  # a private account
     ok_, msg = check.test_account(a)
-    assert ok_ and "can't post publicly" in msg
+    assert not ok_ and "can't post with privacy PUBLIC_TO_EVERYONE" in msg  # the Test button warns before posting
     with session() as s:
         p = Post(clip_id=clip.id, account_id=a.id)
         s.add(p); s.commit(); s.refresh(p)
@@ -251,3 +299,161 @@ def test_chunked_upload_of_big_files(fake, tmp_path):
     pid, url = tiktok.init_upload("act.t", big)
     tiktok.upload_file(url, big)
     assert fake.uploads[url]["received"] == 100 * MB + 123
+
+
+# --- after the review: failures never duplicate, "not now" waits, limits respected --------------------------------------
+
+
+def _post(clip, a):
+    with session() as s:
+        p = Post(clip_id=clip.id, account_id=a.id)
+        s.add(p); s.commit(); s.refresh(p)
+    return p
+
+
+def test_status_outage_after_upload_never_duplicates(fake, sample_video):
+    n, a = _connect(fake)
+    clip = _clip(n, sample_video)
+    p = _post(clip, a)
+    fake.status_errors = [503] * 100  # TikTok's status endpoint is down for the whole wait
+    assert pipeline.publish_post(p.id) == "inbox"  # the file got there: not a failure
+    with session() as s:
+        row = s.get(Post, p.id)
+    assert row.external_id.startswith("v_inbox_file") and len(fake.uploads) == 1
+    # even if something marked it failed and you click Retry, TikTok is asked first: no second upload
+    fake.status_errors = []
+    with session() as s:
+        row = s.get(Post, p.id)
+        row.status = "queued"
+        s.add(row); s.commit()
+    assert pipeline.publish_post(p.id) == "inbox" and len(fake.uploads) == 1
+
+
+def test_broken_upload_then_retry_uploads_again(fake, sample_video):
+    n, a = _connect(fake)
+    clip = _clip(n, sample_video)
+    p = _post(clip, a)
+    fake.put_plan = ["conn"] * 4
+    with pytest.raises(Exception, match="kept failing"):
+        pipeline.publish_post(p.id)
+    with session() as s:
+        row = s.get(Post, p.id)
+    pid = row.external_id
+    assert pid  # remembered, so a Retry can check it
+    fake.status[pid] = [{"status": "FAILED", "fail_reason": "file_format_check_failed"}]
+    with session() as s:
+        row.status = "queued"
+        s.add(row); s.commit()
+    assert pipeline.publish_post(p.id) == "inbox" and len(fake.uploads) == 2  # the first never arrived: upload again
+
+
+def test_not_now_answers_go_back_in_the_queue(fake, sample_video):
+    from clipmachine.db import Job
+
+    n, a = _connect(fake)
+    clip = _clip(n, sample_video)
+    p = _post(clip, a)
+    fake.init_error = "rate_limit_exceeded"
+    assert pipeline.publish_post(p.id) == "deferred"
+    with session() as s:
+        row = s.get(Post, p.id)
+        jobs = s.exec(select(Job).where(Job.kind == "publish_post", Job.ref_id == p.id, Job.status == "pending")).all()
+    soon = row.scheduled_at.replace(tzinfo=timezone.utc) if row.scheduled_at.tzinfo is None else row.scheduled_at
+    assert row.status == "queued" and timedelta(seconds=60) < soon - datetime.now(timezone.utc) < timedelta(minutes=5)
+    assert len(jobs) == 1 and not fake.uploads
+
+
+def test_five_waiting_drafts_means_wait(fake, sample_video):
+    n, a = _connect(fake)
+    clip = _clip(n, sample_video)
+    waiting = []
+    for i in range(5):
+        p = _post(clip, a)
+        assert pipeline.publish_post(p.id) == "inbox"
+        waiting.append(p)
+    before = len(fake.uploads)
+    sixth = _post(clip, a)
+    assert pipeline.publish_post(sixth.id) == "deferred" and len(fake.uploads) == before  # never asks TikTok to go over
+    with session() as s:
+        first = s.get(Post, waiting[0].id)
+    fake.status[first.external_id] = ["PUBLISH_COMPLETE"]  # you posted one in the TikTok app
+    seventh = _post(clip, a)
+    assert pipeline.publish_post(seventh.id) == "inbox"
+    with session() as s:
+        assert s.get(Post, waiting[0].id).status == "posted"
+
+
+def test_late_failure_is_reported_and_views_are_batched(fake, sample_video, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda text, wait=False: sent.append(text))
+    n, a = _connect(fake)
+    clip = _clip(n, sample_video)
+    p = _post(clip, a)
+    pipeline.publish_post(p.id)
+    with session() as s:
+        pid = s.get(Post, p.id).external_id
+    fake.status[pid] = [{"status": "FAILED", "fail_reason": "spam_risk_text"}]
+    with session() as s:
+        for i in range(25):
+            s.add(Post(clip_id=clip.id, account_id=a.id, status="posted", external_id=f"v_pub_file~v2.x{i}",
+                       external_url=f"https://www.tiktok.com/@bizclips/video/73{i:017d}", posted_at=datetime.now(timezone.utc)))
+        s.commit()
+    stats.refresh_all()
+    with session() as s:
+        row = s.get(Post, p.id)
+    assert row.status == "failed" and "spam_risk_text" in row.error and any("rejected" in m for m in sent)
+    assert fake.video_query_sizes == [20, 5]  # 20 videos per request
+
+
+def test_chunks_resume_and_retry(fake, tmp_path):
+    big = tmp_path / "big.mp4"
+    with big.open("wb") as f:
+        f.truncate(100 * MB)
+    fake.tokens["act.t"] = True
+    pid, url = tiktok.init_upload("act.t", big)
+    fake.put_plan = ["ok", "lost-reply", "ok", 503, "conn", "ok"]  # chunk 2 arrives but the answer is lost, etc.
+    tiktok.upload_file(url, big)
+    assert fake.uploads[url]["received"] == 100 * MB
+    assert tiktok.chunk_plan(64_000_000) == (64_000_000, 1)
+    assert tiktok.chunk_plan(64_000_001) == (tiktok.CHUNK, 1)  # one chunk of up to 128 MB is the last one
+
+
+def test_caption_counts_like_tiktok():
+    text = tiktok.caption("😀" * 1500, "", [])
+    assert len(text.encode("utf-16-le")) // 2 <= 2200 and text == "😀" * 1100
+
+
+def test_login_without_optional_permissions(fake, monkeypatch):
+    with session() as s:
+        n = Niche(name="TT2")
+        s.add(n); s.commit(); s.refresh(n)
+    with TestClient(app) as client:
+        r = client.get(f"/connections/tiktok?niche_id={n.id}", follow_redirects=False)
+        state = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+        # the app wasn't approved for an optional permission: TikTok refuses, we ask again without them
+        r = client.get(f"/oauth/tiktok/callback?error=invalid_scope&error_description=scope+not+approved&state={state}",
+                       follow_redirects=False)
+        q = parse_qs(urlparse(r.headers["location"]).query)
+        assert "video.list" not in q["scope"][0] and "user.info.profile" not in q["scope"][0] and "video.upload" in q["scope"][0]
+        fake.scope = "user.info.basic,video.upload"
+        r = client.get(f"/oauth/tiktok/callback?code=good-code&state={q['state'][0]}", follow_redirects=False)
+        assert "connected=Biz Clips" in unquote(r.headers["location"])
+    with session() as s:
+        a = s.exec(select(Account).where(Account.publisher == "tiktok_api", Account.external_id == fake.open_id)).one()
+    ok_, msg = check.test_account(a)
+    assert ok_ and "Views can't be tracked" in msg
+    fake.scope = "user.info.basic"  # someone unticked uploads
+    with TestClient(app) as client:
+        r = client.get(f"/connections/tiktok?niche_id={n.id}", follow_redirects=False)
+        state = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+        r = client.get(f"/oauth/tiktok/callback?code=good-code&state={state}", follow_redirects=False)
+        assert "err=" in r.headers["location"] and "video.upload" in unquote(r.headers["location"])
+
+
+def test_revoked_login_says_reconnect(fake):
+    n, a = _connect(fake)
+    tok = json.loads(open(a.token_file).read())
+    tok.update(expires_at=time.time() - 10, refresh_token="revoked")
+    open(a.token_file, "w").write(json.dumps(tok))
+    with pytest.raises(tiktok.TikTokError, match="reconnect it on the Connections page"):
+        tiktok.access_token(a)

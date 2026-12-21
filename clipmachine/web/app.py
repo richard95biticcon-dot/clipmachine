@@ -1402,25 +1402,34 @@ async def connect_youtube(request: Request):
 
 @app.get("/connections/tiktok")
 def connect_tiktok(niche_id: int):
+    from urllib.parse import quote
+
     from ..publish.tiktok import TikTokError, login_url
 
     try:
         return RedirectResponse(login_url(niche_id))
     except TikTokError as e:
-        return RedirectResponse(f"/connections?err={e}", status_code=303)
+        return RedirectResponse(f"/connections?err={quote(str(e))}", status_code=303)
 
 
 @app.get("/oauth/tiktok/callback")
 def tiktok_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
-    from ..publish.tiktok import TikTokError, finish_login
+    from urllib.parse import quote
+
+    from ..publish.tiktok import finish_login, retry_login_without_extras
 
     if error or not code:
-        return RedirectResponse(f"/connections?err=TikTok+login+cancelled:+{error_description or error}", status_code=303)
+        if "scope" in f"{error} {error_description}".lower():  # the app lacks an optional permission: ask without it
+            again = retry_login_without_extras(state)
+            if again:
+                return RedirectResponse(again, status_code=303)
+        why = quote(f"TikTok login cancelled: {error_description or error or 'no code'}")
+        return RedirectResponse(f"/connections?err={why}", status_code=303)
     try:
         account, created = finish_login(code, state)
-    except (TikTokError, KeyError) as e:
-        return RedirectResponse(f"/connections?err={e}", status_code=303)
-    return RedirectResponse(f"/connections?connected={account.handle}+on+TikTok", status_code=303)
+    except Exception as e:  # noqa: BLE001 - network or TikTok error: show it instead of a crash page
+        return RedirectResponse(f"/connections?err={quote(str(e))}", status_code=303)
+    return RedirectResponse(f"/connections?connected={quote(account.handle)}+on+TikTok", status_code=303)
 
 
 @app.post("/accounts/{account_id}/test")
@@ -1448,11 +1457,16 @@ def meta_callback(code: str = "", state: str = "", error_description: str = "", 
     from ..publish.meta import MetaError, finish_login
 
     if error or not code:
-        return RedirectResponse(f"/connections?err=Facebook+login+cancelled:+{error_description or error}", status_code=303)
+        from urllib.parse import quote
+
+        return RedirectResponse(f"/connections?err={quote('Facebook login cancelled: ' + (error_description or error))}",
+                                status_code=303)
     try:
         state, niche_id = finish_login(code, state)
-    except (MetaError, KeyError) as e:
-        return RedirectResponse(f"/connections?err={e}", status_code=303)
+    except Exception as e:  # noqa: BLE001 - network or Meta error: show it instead of a crash page
+        from urllib.parse import quote
+
+        return RedirectResponse(f"/connections?err={quote(str(e))}", status_code=303)
     return RedirectResponse(f"/connections?meta={state}&niche_id={niche_id}", status_code=303)
 
 

@@ -102,10 +102,11 @@
       <p class="err">Needs your TikTok developer app (one time):</p>
       <ol>
         <li><b>developers.tiktok.com</b> → log in → <b>Manage apps</b> → <b>Connect an app</b>. App type: <b>Desktop</b>. Fill in name, icon, category, description, terms and privacy links (your own pages are fine).</li>
-        <li>Add products <b>Login Kit</b> and <b>Content Posting API</b>. Scopes: <code>user.info.basic</code>, <code>user.info.profile</code>, <code>video.list</code>, <code>video.upload</code>{% if tiktok_mode == 'direct' %}, <code>video.publish</code> (and turn on Direct Post){% endif %}.</li>
+        <li>Add products <b>Login Kit</b>, <b>Content Posting API</b> and <b>Display API</b> (for view counts). Scopes: <code>user.info.basic</code>, <code>video.upload</code>{% if tiktok_mode == 'direct' %}, <code>video.publish</code> (and turn on Direct Post){% endif %}, plus <code>user.info.profile</code> and <code>video.list</code> (optional: your @handle and views).</li>
         <li>Login Kit → Desktop redirect URI: <code>{{ redirect_tiktok }}</code></li>
         <li><b>Submit for review</b>. When approved, copy <b>Client key</b> and <b>Client secret</b> into ⚙ Settings → Publishing, save, restart.</li>
       </ol>
+      <p class="muted">Want to try it before TikTok approves? Switch the app to <b>Sandbox</b>, add your TikTok account under <b>Target users</b>, and use the sandbox Client key / secret for now.</p>
     </div>
     {% endif %}
   </section>

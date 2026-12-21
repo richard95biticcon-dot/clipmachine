@@ -42,14 +42,23 @@ def _test(a: Account) -> str:
         from . import tiktok
 
         token = tiktok.access_token(a)  # also proves the refresh works
-        user = tiktok.user_info(token)
+        have = tiktok.account_scopes(a)
+        user = tiktok.user_info(token, with_username="user.info.profile" in have or not have)
         who = f"@{user['username']}" if user.get("username") else user.get("display_name", a.handle)
+        views = "" if "video.list" in have or not have else " Views can't be tracked (add video.list to your TikTok app and reconnect)."
         if tiktok.mode() == "direct":
+            if have and "video.publish" not in have:
+                raise RuntimeError("direct mode needs the video.publish permission: add Direct Post to your TikTok app, "
+                                   "then reconnect")
             info = tiktok.creator_info(token)
             options = info.get("privacy_level_options") or []
-            public = "PUBLIC_TO_EVERYONE" in options
-            return (f"TikTok OK: {who}, direct posting with privacy {tiktok.settings.tiktok_privacy}"
-                    + ("" if public else " (this account can't post publicly: private account or app not audited)")
-                    + f"; max video length {info.get('max_video_post_duration_sec', '?')} s.")
-        return f"TikTok OK: {who}. Clips arrive in your TikTok inbox as drafts: tap the notification and Post."
+            privacy = tiktok.settings.tiktok_privacy
+            if options and privacy not in options:
+                raise RuntimeError(f"{who} can't post with privacy {privacy} (allowed: {', '.join(options)}): until your "
+                                   "app passes TikTok's audit use inbox mode, or pick an allowed privacy")
+            return (f"TikTok OK: {who}, direct posting with privacy {privacy}; max video length "
+                    f"{info.get('max_video_post_duration_sec', '?')} s.{views}")
+        if have and "video.upload" not in have:
+            raise RuntimeError("the login has no upload permission (video.upload): reconnect TikTok and keep it ticked")
+        return f"TikTok OK: {who}. Clips arrive in your TikTok inbox as drafts: tap the notification and Post.{views}"
     return f"{a.platform} {a.handle}: download & post (nothing to test: the app prepares the files for you)."

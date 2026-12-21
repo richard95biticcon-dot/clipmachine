@@ -68,7 +68,7 @@ def _run(job: Job) -> str:
 def friendly_error(err: str) -> str:
     """Turn common platform errors into an explanation and a next step."""
     low = err.lower()
-    if "429" in err or "too many requests" in low:
+    if ("429" in err or "too many requests" in low) and "tiktok" not in low and "instagram" not in low:
         return ("YouTube is rate-limiting this computer (HTTP 429). Wait 30-60 minutes and click Analyze again. "
                 "If it keeps happening: run update.bat (installs Deno + the latest yt-dlp), and if YouTube asks you to "
                 "sign in, add CM_YTDLP_COOKIES_FROM_BROWSER=firefox to .env.  Details: " + err[-300:])

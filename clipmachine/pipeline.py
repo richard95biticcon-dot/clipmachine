@@ -653,7 +653,18 @@ def publish_post(post_id: int) -> str:
     post.caption = "\n\n".join(x for x in (clip.title if account.platform == "tiktok" else "", description,
                                             " ".join(f"#{t}" for t in tags)) if x)
     _save(post)
-    result = _guarded(post, lambda: get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags))
+    from .errors import TryLater
+
+    try:
+        result = _guarded(post, lambda: get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags))
+    except TryLater as e:  # nothing went out: back in the queue (a few minutes, or tomorrow's first free slot)
+        if e.seconds is None:
+            return _defer_to_tomorrow(post, account, str(e))
+        when = utcnow() + timedelta(seconds=e.seconds)
+        post.status, post.scheduled_at, post.error = "queued", when, str(e)
+        _save(post)
+        enqueue("publish_post", post.id, run_after=when, requeue=True)
+        return "deferred"
     post.status, post.external_url, post.error = result.status, result.external_url, ""
     post.external_id = result.external_id
     post.posted_at = utcnow()
@@ -675,9 +686,11 @@ def _guarded(post: Post, publish):
     automatic retry could post the same thing twice. Retry is one click on the Posts page."""
     from .errors import NonRetryable
 
+    from .errors import TryLater
+
     try:
         return publish()
-    except PermissionError:
+    except (PermissionError, TryLater):
         raise
     except Exception as e:
         msg = f"{type(e).__name__}: {e}"[-600:]
