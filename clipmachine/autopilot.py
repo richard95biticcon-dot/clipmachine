@@ -109,17 +109,25 @@ def schedule_clip(clip_id: int, accounts: list[Account], auto: bool = True, tria
                   ab: bool = True) -> list[Post]:
     """One post per account at that account's next free slot. With ab=True and alternative hooks available, the
     pages get different hooks (A/B test) so the winner can be learned from views."""
-    from .pipeline import clip_hooks
-    from .schedule import next_slot
+    from .pipeline import clip_hooks, rendered_seconds
+    from .rules import parse, problems
+    from .schedule import clip_times, next_slot, stagger_for
 
     with session() as s:
         clip = s.get(Clip, clip_id)
+        src = s.get(Source, clip.source_id)
+        creator = s.get(Creator, src.creator_id) if src and src.creator_id else None
+    rules = parse(creator.campaign_rules if creator else "")
+    seconds = rendered_seconds(clip)
+    accounts = [a for a in accounts if not problems(rules, seconds, a.platform)]  # only posts that can earn
     n_hooks = len(clip_hooks(clip)) if ab else 1
+    avoid, gap = clip_times(clip_id), stagger_for(len(accounts))
     posts = []
     for i, a in enumerate(accounts):
         if a.publisher == "meta_facebook" and clip.duration > 90:
             continue  # Facebook Reels max 90 s
-        when = next_slot(a.id, a.daily_cap)
+        when = next_slot(a.id, a.daily_cap, avoid=avoid, avoid_gap=gap)
+        avoid.append(when)
         with session() as s:
             p = Post(clip_id=clip_id, account_id=a.id, scheduled_at=when, auto=auto,
                      trial=trial and a.platform == "instagram", hook_variant=i % n_hooks if n_hooks > 1 else 0)

@@ -13,6 +13,7 @@ from typing import Optional
 from sqlmodel import func, select
 
 from . import costs, highlights
+from . import rules as campaign_rules
 from .config import settings
 from .db import RIGHTS, Account, Clip, Creator, Niche, Post, Source, enqueue, session, utcnow
 from .ingest import download_audio, download_section, fetch_info, platform_transcript
@@ -67,6 +68,14 @@ def _save(obj) -> None:
     with session() as s:
         s.add(obj)
         s.commit()
+
+
+def rendered_seconds(clip: Clip) -> float:
+    """Length of the finished video (jump cuts make it shorter than end - start)."""
+    try:
+        return float(probe(Path(clip.render_path))["format"]["duration"])
+    except Exception:  # noqa: BLE001 - not rendered / unreadable: fall back to the planned length
+        return clip.duration
 
 
 def credit_line(src: Source, creator: Optional[Creator], rights: str) -> str:
@@ -335,6 +344,8 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
     words, heatmap, peaks = prep.words, prep.heatmap, prep.peaks
 
     costs.check_budget()
+    limits = campaign_rules.limits_for(campaign_rules.parse(creator.campaign_rules if creator else ""),
+                                       settings.min_clip_seconds, settings.max_clip_seconds)
     pick_req = highlights.PickRequest(
         words=words,
         source_title=src.title,
@@ -345,8 +356,8 @@ def analyze_source(source_id: int, picker=highlights.pick_clips) -> int:
         peaks=peaks,
         heatmap=heatmap,
         max_clips=settings.candidates_per_source,
-        min_seconds=settings.min_clip_seconds,
-        max_seconds=settings.max_clip_seconds,
+        min_seconds=limits[0],
+        max_seconds=limits[1],
         winners=niche_winners(src.niche_id),
     )
     try:
@@ -605,6 +616,13 @@ def publish_post(post_id: int) -> str:
         )
     if clip.status != "rendered" or not Path(clip.render_path).exists():
         raise RuntimeError("clip is not rendered yet")
+    rules = campaign_rules.parse(creator.campaign_rules if creator else "")
+    issues = campaign_rules.problems(rules, rendered_seconds(clip), account.platform)
+    if issues:
+        from .errors import NonRetryable
+
+        raise NonRetryable("Not posted, it wouldn't count for the campaign: " + "; ".join(issues)
+                           + ". Change the clip's start/end (or the campaign rules) and click Retry.")
     if _defer_if_capped(post, account):
         return "deferred"
 
@@ -629,6 +647,7 @@ def publish_post(post_id: int) -> str:
     tags = list(dict.fromkeys(t.lstrip("#") for t in (clip.hashtags + " " + (niche.default_hashtags if niche else "")).replace(",", " ").split() if t))
     credit = credit_line(src, creator, rights)
     description = "\n\n".join(x for x in (clip.caption_text, clip.context_note, credit) if x)
+    description, tags = campaign_rules.add_required_tags(rules, description, tags)
     post.status = "publishing"
     post.hook_used = hook_used
     _save(post)
@@ -700,8 +719,11 @@ def _publish_carousel_post(post: Post, account: Account) -> str:
     credit = (creator.name if creator else src.channel) or ""
     if source_rights(src, creator) == "cc_by":
         credit = f"{credit or 'original video'} · {src.url} (CC BY)"
-    caption = "\n\n".join(x for x in (car.caption_text, f"Credit: {credit}" if credit else "",
-                                       " ".join(f"#{t}" for t in car.hashtags.split() if t)) if x)
+    rules = campaign_rules.parse(creator.campaign_rules if creator else "")
+    body, car_tags = campaign_rules.add_required_tags(
+        rules, "\n\n".join(x for x in (car.caption_text, f"Credit: {credit}" if credit else "") if x),
+        [t.lstrip("#") for t in car.hashtags.split() if t])
+    caption = "\n\n".join(x for x in (body, " ".join(f"#{t}" for t in car_tags)) if x)
     post.status = "publishing"
     _save(post)
     publisher = get_publisher(account.publisher)

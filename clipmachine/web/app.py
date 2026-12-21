@@ -177,6 +177,12 @@ from ..render import CAPTION_STYLES  # noqa: E402
 templates.env.globals.update(carousel_hint=_carousel_hint, media_url=_media_url, account_ready=_ready,
                              CAPTION_STYLES=CAPTION_STYLES)
 templates.env.filters["local"] = _local
+def _rules_summary(text: str) -> str:
+    from ..rules import parse
+
+    return parse(text).summary()
+
+
 def _rights_of(src: Source, creator: Creator | None) -> str:
     from ..pipeline import source_rights
 
@@ -191,7 +197,7 @@ def _evidence(creator: Creator):
 
 templates.env.globals.update(RIGHTS=RIGHTS, RIGHTS_ALL=RIGHTS_ALL, LAYOUTS=LAYOUTS, PUBLISHERS=PUBLISHERS,
                              PUBLISH_PLATFORMS=PUBLISH_PLATFORMS, PRESETS=PRESETS, RIGHTS_LABELS=RIGHTS_LABELS,
-                             rights_of=_rights_of, evidence=_evidence)
+                             rights_of=_rights_of, evidence=_evidence, rules_summary=_rules_summary)
 
 
 def _ago(d: datetime | None) -> str:
@@ -896,8 +902,19 @@ def queue(request: Request, err: str = "", ok: str = ""):
         if have or missing:
             langs[c.id] = {"have": {k: _media_url(str(v)) for k, v in have.items()}, "missing": missing,
                            "cost": translate.estimate(c.duration) * len(missing), "busy": c.id in translating}
+    from ..pipeline import rendered_seconds
+    from ..rules import parse, problems
+
+    rule_notes: dict[int, dict] = {}
+    for c in clips:
+        src = sources.get(c.source_id)
+        cr = creators.get(src.creator_id) if src and src.creator_id else None
+        r = parse(cr.campaign_rules if cr else "")
+        if c.status == "rendered" and not r.empty:
+            secs = rendered_seconds(c) if (r.min_seconds or r.max_seconds) else c.duration
+            rule_notes[c.id] = {"summary": r.summary(), "issues": problems(r, secs)}
     return templates.TemplateResponse(request, "queue.html", {
-        "langs": langs,
+        "langs": langs, "rule_notes": rule_notes,
         "clips": clips, "sources": sources, "creators": creators, "accounts": accounts, "posted": posted,
         "amap": {a.id: a for a in accounts}, "err": err, "ok": ok, "niches": niches, "unposted": unposted,
     })
@@ -917,8 +934,10 @@ def _parse_when(when: str):
 def _create_posts(account_ids: list[int], when, clip_id: int = 0, carousel_id: int | None = None, trial: bool = False,
                   ab: bool = False) -> int:
     from ..pipeline import clip_hooks
-    from ..schedule import next_slot
+    from ..schedule import clip_times, next_slot, stagger_for
 
+    avoid = clip_times(clip_id) if clip_id else []
+    gap = stagger_for(len(account_ids))
     n_hooks = 1
     if ab and clip_id:
         with session() as s:
@@ -930,7 +949,8 @@ def _create_posts(account_ids: list[int], when, clip_id: int = 0, carousel_id: i
             a = s.get(Account, aid)
             if a is None:
                 continue
-            run_after = next_slot(a.id, a.daily_cap) if when == "auto" else when
+            run_after = next_slot(a.id, a.daily_cap, avoid=avoid, avoid_gap=gap) if when == "auto" else when
+            avoid.append(run_after)
             p = Post(clip_id=clip_id, carousel_id=carousel_id, account_id=aid, scheduled_at=run_after,
                      trial=trial and a.platform == "instagram", hook_variant=i % n_hooks if n_hooks > 1 else 0)
             s.add(p)

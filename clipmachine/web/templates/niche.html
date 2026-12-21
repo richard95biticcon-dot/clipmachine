@@ -161,7 +161,8 @@
         <label>Channel ref <input name="channel_ref" value="{{ c.channel_ref }}"></label>
         <label>Campaign URL <input name="campaign_url" value="{{ c.campaign_url }}"></label>
         <label>CPM $/1k views <input name="cpm_usd" value="{{ c.cpm_usd }}" type="number" step="0.01"></label>
-        <label>Campaign rules <textarea name="campaign_rules" rows="2">{{ c.campaign_rules }}</textarea></label>
+        <label>Campaign rules <textarea name="campaign_rules" rows="2" placeholder="paste the campaign's rules: e.g. 15-60s, tag @creator, #hashtag, TikTok only">{{ c.campaign_rules }}</textarea></label>
+        {% if c.campaign_rules %}{% set rs = rules_summary(c.campaign_rules) %}<div class="muted">{% if rs %}✓ Checked automatically: {{ rs }}{% else %}Nothing in there the app can check automatically (the AI still reads it).{% endif %}</div>{% endif %}
         <label>Default layout <select name="default_layout">{% for l in LAYOUTS %}<option {% if l==c.default_layout %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
         <label>Facecam rect x,y,w,h (0-1, for stack) <input name="facecam_rect" value="{{ c.facecam_rect }}" placeholder="0.72,0.66,0.27,0.32"></label>
         <input type="hidden" name="active_present" value="1"><label class="inline"><input type="checkbox" name="active" {% if c.active %}checked{% endif %}> active</label>

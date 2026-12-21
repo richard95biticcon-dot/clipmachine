@@ -44,6 +44,7 @@ SECTIONS: list[tuple[str, list[Field]]] = [
         Field("META_APP_SECRET", "Meta App secret", "", secret=True),
         Field("META_LOGIN_CONFIG_ID", "Meta Login for Business config ID", "only if your Meta app uses configurations"),
         Field("CM_POST_WINDOW", "Posting hours", "scheduled posts land between these hours, e.g. 9-23"),
+        Field("CM_STAGGER_HOURS", "Hours between pages", "the same clip goes out on different pages at least this far apart (default 2)"),
     ]),
     ("Use from your phone", [
         Field("CM_PHONE_ACCESS", "Phone access on home Wi-Fi", "restart after changing; Windows may ask to allow network access: click Allow",

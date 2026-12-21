@@ -40,8 +40,31 @@ def busy_times(account_id: int, since: datetime) -> list[datetime]:
     return out
 
 
-def next_slot(account_id: int, daily_cap: int, after: datetime | None = None, extra_busy: list[datetime] | None = None) -> datetime:
-    """The first free slot (UTC) for this account at least 10 minutes from `after` (default: now)."""
+def stagger() -> timedelta:
+    """Gap between copies of the same clip on different pages (CM_STAGGER_HOURS, default 2)."""
+    try:
+        return timedelta(hours=float(os.environ.get("CM_STAGGER_HOURS", "2")))
+    except ValueError:
+        return timedelta(hours=2)
+
+
+def clip_times(clip_id: int) -> list[datetime]:
+    """When this clip is already scheduled or posted (any page)."""
+    with session() as s:
+        posts = s.exec(select(Post).where(Post.clip_id == clip_id, Post.status.not_in(("cancelled", "failed")))).all()
+    return [_aware(p.posted_at or p.scheduled_at) for p in posts if (p.posted_at or p.scheduled_at)]
+
+
+def stagger_for(n_pages: int) -> timedelta:
+    """The stagger, shrunk when many pages share a clip so all copies still go out within about a day."""
+    start_h, end_h = window()
+    return min(stagger(), timedelta(hours=(end_h - start_h) / max(1, n_pages)))
+
+
+def next_slot(account_id: int, daily_cap: int, after: datetime | None = None, extra_busy: list[datetime] | None = None,
+              avoid: list[datetime] | None = None, avoid_gap: timedelta | None = None) -> datetime:
+    """The first free slot (UTC) for this account at least 10 minutes from `after` (default: now), and at least
+    `avoid_gap` away from every time in `avoid` (other pages posting the same clip)."""
     cap = max(1, daily_cap)
     start_h, end_h = window()
     spacing = timedelta(seconds=(end_h - start_h) * 3600 / cap)
@@ -59,6 +82,8 @@ def next_slot(account_id: int, daily_cap: int, after: datetime | None = None, ex
             if slot < local_earliest:
                 continue
             if any(abs(slot - b) < spacing / 2 for b in busy):
+                continue
+            if avoid and avoid_gap and any(abs(slot - _aware(a)) < avoid_gap for a in avoid):
                 continue
             return slot.astimezone(timezone.utc)
     return earliest + timedelta(days=1)

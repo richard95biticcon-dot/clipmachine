@@ -516,8 +516,13 @@ def export_carousel(carousel_id: int) -> Path:
     credit = (creator.name if creator else src.channel) or ""
     if rights == "cc_by":
         credit = f"{credit or 'original video'} · {src.url} (CC BY)"
-    tags = " ".join(f"#{t}" for t in car.hashtags.split() if t)
-    caption = "\n\n".join(x for x in (car.caption_text, f"Credit: {credit}" if credit else "", tags) if x)
+    from .rules import add_required_tags, parse
+
+    body, tag_list = add_required_tags(parse(creator.campaign_rules if creator else ""),
+                                       "\n\n".join(x for x in (car.caption_text, f"Credit: {credit}" if credit else "") if x),
+                                       [t.lstrip("#") for t in car.hashtags.split() if t])
+    tags = " ".join(f"#{t}" for t in tag_list)
+    caption = "\n\n".join(x for x in (body, tags) if x)
     (folder / "caption.txt").write_text(caption + "\n", encoding="utf-8")
     zip_path = Path(shutil.make_archive(str(folder), "zip", folder))
     _set(car, export_path=str(zip_path), exported_at=utcnow())

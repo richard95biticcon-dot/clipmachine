@@ -38,6 +38,9 @@
       {% endfor %}
       {% if c.status == 'rendered' %}
         {% if rt not in RIGHTS %}<div class="small err">{% if rt == 'blocked' %}This creator is blocked: don't post their clips.{% else %}Not allowed to post yet ("{{ rt }}"): on the niche page, click 🔎 Who allows clipping?, or mark the creator campaign / permission / own.{% endif %}</div>{% endif %}
+        {% set R = rule_notes.get(c.id) %}{% if R %}
+        <div class="small {{ 'err' if R.issues else 'muted' }}" title="Read from the creator's campaign rules on the niche page">📋 Campaign: {{ R.summary }}{% for i in R.issues %}<div>✕ {{ i }}: change start/end on the video page</div>{% endfor %}</div>
+        {% endif %}
         {% set L = langs.get(c.id) %}{% if L %}
         <div class="small">🌐 {% for code, url in L.have.items() %}<a href="{{ url }}" target="_blank" title="Watch the {{ LANGUAGES[code] }} version">{{ code|upper }} ▶</a> {% endfor %}
           {% if L.busy %}<span class="hint">translating…</span>

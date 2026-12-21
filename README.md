@@ -102,6 +102,14 @@ credit). **unverified** = not confirmed yet, can't be posted; **blocked** = neve
   Content Rewards / Whop links (🟢) or "no reuploads" (🔴), and shows the exact quote. One click confirms
   (✓ permission / ✓ campaign / Block). It never grants rights by itself: a misread sentence could get your page struck.
 
+**📋 Campaign rules**: paste a campaign's rules into the creator (niche page). The app reads what it can check:
+length ("15-60s", "under 1 minute"), tags ("tag @kai", "#kaiclips") and platforms ("TikTok only"). The AI picks
+clips within the length, required tags are added to every caption, autopilot skips pages the campaign doesn't pay
+for, and a post that would break a rule is stopped with the reason (so you never post for nothing).
+
+**Staggered copies**: the same clip goes out on different pages at least `CM_STAGGER_HOURS` (default 2) apart, so
+platforms don't see a burst of identical uploads.
+
 **🛡 Takedown guard**: every view refresh (3-hourly) also checks that your posts are still up. A YouTube video that
 disappears (twice in a row), is rejected, or is blocked in some countries (a Content ID claim), or an Instagram post
 that no longer exists, is flagged on the dashboard and sent to your phone. That creator is paused (no autopilot

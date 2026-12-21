@@ -14,7 +14,7 @@
 <section class="card">
   <div class="row between">
     <div><h3>{{ c.name }} <span class="muted small">{{ c.platform }}{% if r.niche %} · {{ r.niche.name }}{% endif %} · ${{ '%.2f'|format(c.cpm_usd) }} / 1K views</span></h3>
-      {% if c.campaign_rules %}<div class="small muted">Rules: {{ c.campaign_rules }}</div>{% endif %}</div>
+      {% if c.campaign_rules %}<div class="small muted">Rules: {{ c.campaign_rules }}{% set rs = rules_summary(c.campaign_rules) %}{% if rs %}<div class="ok-t">✓ checked on every post: {{ rs }}</div>{% endif %}</div>{% endif %}</div>
     <div class="row">{% if c.campaign_url %}<a class="btn ghost sm" href="{{ c.campaign_url }}" target="_blank" rel="noopener">Open campaign ↗</a>{% endif %}</div>
   </div>
   <div class="row small wrap" style="gap:18px;margin:8px 0">
