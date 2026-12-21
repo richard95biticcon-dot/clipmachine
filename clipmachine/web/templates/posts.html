@@ -21,12 +21,14 @@
       {% if p.id in exports %}<a href="{{ exports[p.id] }}.mp4" download>video</a> · <a href="{{ exports[p.id] }}.txt" target="_blank">caption</a>{% endif %}
       {% if p.id in zips and p.status == 'exported' %}<a href="{{ zips[p.id] }}" download>carousel ZIP</a>{% endif %}
       {% if p.external_url %} <a href="{{ p.external_url }}" target="_blank">live post ↗</a>{% endif %}
+      {% if p.status == 'inbox' %}<div class="hint">🎵 In your TikTok inbox: tap the notification, paste the caption, Post.</div>{% endif %}
+      {% if p.caption and p.status in ('inbox', 'exported') %}<button class="sm ghost" type="button" data-caption="{{ p.caption }}" onclick="navigator.clipboard.writeText(this.dataset.caption).then(() => this.textContent = '✓ Copied')">Copy caption</button>{% endif %}
     </td>
     <td>{{ p.views|compact if p.views else '' }}{% if p.likes %}<div class="muted small">{{ p.likes|compact }} likes</div>{% endif %}</td>
     <td class="ok-t">{% if earn.get(p.id) %}${{ '%.2f'|format(earn[p.id]) }}{% endif %}</td>
     <td>
       <form method="post" action="/posts/{{ p.id }}" class="row small">
-        {% if p.status in ('exported','posted') %}<input name="external_url" placeholder="paste live URL" value="{{ p.external_url }}"><input name="views" type="number" placeholder="views" style="width:6em">{% endif %}
+        {% if p.status in ('exported','posted','inbox') %}<input name="external_url" placeholder="paste live URL" value="{{ p.external_url }}"><input name="views" type="number" placeholder="views" style="width:6em">{% endif %}
         {% if p.status == 'failed' %}<button class="sm" name="action" value="retry">Retry</button>{% else %}<button class="sm ghost">Save</button>{% endif %}
       </form>
     </td>

@@ -29,7 +29,7 @@
   <table>
     <tr><th></th><th>Page</th><th>Status</th><th>Niche · posts/day · language</th><th></th><th></th></tr>
     {% for a in accounts %}{% set ok = account_ready(a) %}
-    <tr>
+    <tr id="acc{{ a.id }}">
       <td>{% if a.avatar %}<img src="{{ a.avatar }}" class="av" alt="">{% else %}<span class="av ph">{{ a.platform[:2]|upper }}</span>{% endif %}</td>
       <td><b>{{ a.handle }}</b><div class="muted small">{{ a.platform }}</div></td>
       <td class="small">{% if a.publisher == 'manual' %}📦 download &amp; post{% elif ok %}<span class="ok-t">⚡ connected</span>{% else %}<span class="err">needs connecting</span>
@@ -44,6 +44,7 @@
           <button class="sm ghost">Save</button>
           <button class="sm ghost" name="action" value="delete" onclick="return confirm('Disconnect {{ a.handle }}?')">✕</button>
         </form>
+        {% if a.publisher != 'manual' %}<form method="post" action="/accounts/{{ a.id }}/test" class="inline-form"><button class="sm ghost" title="Checks the login and posting permission with the platform. Posts nothing.">Test</button></form>{% endif %}
       </td>
     </tr>
     {% else %}<tr><td colspan="6" class="muted">Nothing connected yet: use the cards below.</td></tr>{% endfor %}
@@ -88,8 +89,30 @@
   </section>
 
   <section class="card">
-    <h3>🎵 TikTok (and anything else)</h3>
-    <p class="small muted">Download &amp; post for now: the app prepares the video + caption, you post from your phone. (Direct TikTok posting needs a TikTok-audited app or a paid posting service.)</p>
+    <h3>🎵 TikTok</h3>
+    {% if tiktok_ready %}
+    <p class="small muted">{% if tiktok_mode == 'inbox' %}Clips are uploaded to your TikTok inbox as drafts: TikTok notifies you, tap it, paste the caption (also sent to your phone) and Post. At most 5 waiting drafts per account a day.{% else %}Direct posting: clips go straight to the profile. Until TikTok audits your app, TikTok keeps them private.{% endif %}</p>
+    <form method="get" action="/connections/tiktok" class="stack small">
+      <label>Niche <select name="niche_id">{% for n in niches %}<option value="{{ n.id }}" {% if n.id == default_niche %}selected{% endif %}>{{ n.name }}</option>{% endfor %}</select></label>
+      <button>Connect TikTok</button>
+    </form>
+    <p class="small muted">Sign in with each TikTok account you post to (log out of TikTok in the browser between accounts).</p>
+    {% else %}
+    <div class="small">
+      <p class="err">Needs your TikTok developer app (one time):</p>
+      <ol>
+        <li><b>developers.tiktok.com</b> → log in → <b>Manage apps</b> → <b>Connect an app</b>. App type: <b>Desktop</b>. Fill in name, icon, category, description, terms and privacy links (your own pages are fine).</li>
+        <li>Add products <b>Login Kit</b> and <b>Content Posting API</b>. Scopes: <code>user.info.basic</code>, <code>user.info.profile</code>, <code>video.list</code>, <code>video.upload</code>{% if tiktok_mode == 'direct' %}, <code>video.publish</code> (and turn on Direct Post){% endif %}.</li>
+        <li>Login Kit → Desktop redirect URI: <code>{{ redirect_tiktok }}</code></li>
+        <li><b>Submit for review</b>. When approved, copy <b>Client key</b> and <b>Client secret</b> into ⚙ Settings → Publishing, save, restart.</li>
+      </ol>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>📦 Any other page</h3>
+    <p class="small muted">Download &amp; post: the app prepares the video + caption, you post from your phone.</p>
     <form method="post" action="/connections/manual" class="stack small">
       <div class="row">
         <label>Platform <select name="platform"><option>tiktok</option><option>instagram</option><option>youtube</option><option>other</option></select></label>

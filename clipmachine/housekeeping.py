@@ -78,7 +78,7 @@ def cleanup(days: float | None = None) -> int:
         clips = s.exec(select(Clip)).all()
         posts = s.exec(select(Post)).all()
         captures = s.exec(select(Source).where(Source.kind == "capture")).all()
-    done_statuses = {"posted", "exported"}
+    done_statuses = {"posted", "exported", "inbox"}
     posted_clips = {p.clip_id for p in posts if p.status in done_statuses}
     pending_clips = {p.clip_id for p in posts if p.status not in done_statuses}
     finished = {c.id for c in clips if (c.id in posted_clips and c.id not in pending_clips) or c.status == "rejected"}

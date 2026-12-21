@@ -74,6 +74,12 @@ class Settings:
     meta_app_secret: str = field(default_factory=lambda: _env("META_APP_SECRET"))
     meta_config_id: str = field(default_factory=lambda: _env("META_LOGIN_CONFIG_ID"))  # Facebook Login for Business
     meta_api_version: str = field(default_factory=lambda: _env("META_API_VERSION", "v27.0"))
+    # TikTok (Content Posting API): your own TikTok developer app. inbox = drafts you post with one tap (no audit
+    # needed); direct = straight to the profile (private until TikTok audits your app).
+    tiktok_client_key: str = field(default_factory=lambda: _env("TIKTOK_CLIENT_KEY"))
+    tiktok_client_secret: str = field(default_factory=lambda: _env("TIKTOK_CLIENT_SECRET"))
+    tiktok_mode: str = field(default_factory=lambda: _env("CM_TIKTOK_MODE", "inbox"))
+    tiktok_privacy: str = field(default_factory=lambda: _env("CM_TIKTOK_PRIVACY", "PUBLIC_TO_EVERYONE"))
     # Alternative to the JSON file: paste the OAuth client's ID + secret into .env.
     google_client_id: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
     google_client_secret: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET"))

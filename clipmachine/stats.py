@@ -114,13 +114,23 @@ def _store(post: Post, views: int, likes: int, missing: int | None = None) -> No
 def refresh_all(max_age_days: int = 30) -> int:
     since = utcnow() - timedelta(days=max_age_days)
     with session() as s:
-        posts = s.exec(select(Post).where(Post.status.in_(("posted", "exported")), Post.posted_at >= since)).all()
+        posts = s.exec(select(Post).where(Post.status.in_(("posted", "exported", "inbox")), Post.posted_at >= since)).all()
         accounts = {a.id: a for a in s.exec(select(Account)).all()}
     n = refresh_youtube([p for p in posts if youtube_id(p)])
     for p in posts:
         a = accounts.get(p.account_id)
         if a and a.publisher == "meta_instagram" and p.external_id:
-            n += int(refresh_instagram(p, a))
+            try:
+                n += int(refresh_instagram(p, a))
+            except Exception as e:  # noqa: BLE001 - a network hiccup on one post must not stop the others
+                log.info("Instagram refresh failed for post %s: %s", p.id, e)
+        elif a and a.publisher == "tiktok_api" and p.external_id:
+            from .publish import tiktok
+
+            try:
+                n += int(tiktok.refresh(p, a))
+            except Exception as e:  # noqa: BLE001 - one account's problem must not stop the others
+                log.info("TikTok refresh failed for post %s: %s", p.id, e)
     log.info("stats: refreshed %s post(s)", n)
     return n
 

@@ -31,7 +31,7 @@ def _aware(d: datetime) -> datetime:
 def busy_times(account_id: int, since: datetime) -> list[datetime]:
     with session() as s:
         rows = s.exec(select(Post).where(Post.account_id == account_id,
-                                         Post.status.in_(("queued", "publishing", "posted", "exported")))).all()
+                                         Post.status.in_(("queued", "publishing", "posted", "exported", "inbox")))).all()
     out = []
     for p in rows:
         t = p.scheduled_at or p.posted_at or p.created_at

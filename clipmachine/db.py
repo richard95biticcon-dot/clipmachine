@@ -193,6 +193,7 @@ class Post(SQLModel, table=True):
     paid_usd: float = 0.0  # payout received for this post
     hook_variant: int = 0  # which on-screen hook this post used (0 = main, 1+ = A/B alternatives)
     hook_used: str = ""  # the exact hook text this post went out with (A/B results survive hook edits)
+    caption: str = ""  # the full caption this post went out with (copy it when finishing a TikTok draft)
     takedown: str = ""  # "" | removed | claimed (guard.py)
     takedown_at: Optional[datetime] = None
     missing_checks: int = 0  # view refreshes in a row that couldn't find the video

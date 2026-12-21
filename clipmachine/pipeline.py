@@ -573,7 +573,7 @@ def posted_today(account_id: int) -> int:
     with session() as s:
         return s.exec(
             select(func.count()).select_from(Post).where(
-                Post.account_id == account_id, Post.status.in_(("posted", "exported")), Post.posted_at >= start,
+                Post.account_id == account_id, Post.status.in_(("posted", "exported", "inbox")), Post.posted_at >= start,
             )
         ).one()
 
@@ -589,7 +589,7 @@ def publish_post(post_id: int) -> str:
         account = s.get(Account, post.account_id)
     if account is None:
         raise PermissionError("The account for this post was removed.")
-    if post.status in ("cancelled", "posted", "exported", "held", "removed"):
+    if post.status in ("cancelled", "posted", "exported", "inbox", "held", "removed"):
         return post.status  # nothing to do (cancelled, held by the takedown guard, or already out)
     if post.status == "publishing":
         # A previous attempt got as far as uploading and then died (crash, network). It may already be live:
@@ -650,6 +650,8 @@ def publish_post(post_id: int) -> str:
     description, tags = campaign_rules.add_required_tags(rules, description, tags)
     post.status = "publishing"
     post.hook_used = hook_used
+    post.caption = "\n\n".join(x for x in (clip.title if account.platform == "tiktok" else "", description,
+                                            " ".join(f"#{t}" for t in tags)) if x)
     _save(post)
     result = _guarded(post, lambda: get_publisher(account.publisher).publish(clip, account, post, clip.title, description, tags))
     post.status, post.external_url, post.error = result.status, result.external_url, ""
@@ -660,6 +662,9 @@ def publish_post(post_id: int) -> str:
 
     if result.status == "posted":
         notify.send(f"✅ Posted to {account.platform} {account.handle}: {clip.title}\n{result.external_url}")
+    elif result.status == "inbox":
+        notify.send(f"🎵 TikTok draft ready on {account.handle}: open TikTok, tap the inbox notification, paste this "
+                    f"caption and Post:\n\n{post.caption}")
     else:
         notify.send(f"📦 Ready to post on {account.platform} {account.handle}: {clip.title} (download it on the Posts page)")
     return result.status

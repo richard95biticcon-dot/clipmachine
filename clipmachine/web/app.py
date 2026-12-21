@@ -272,6 +272,7 @@ def dashboard(request: Request):
 
 def _checklist() -> list[dict]:
     """First-run steps, computed from what exists. Hidden once everything is done."""
+    from .. import autostart
     from ..publish import ready
 
     with session() as s:
@@ -291,6 +292,12 @@ def _checklist() -> list[dict]:
          "href": "/connections"},
         {"done": bool(analyzed), "text": "Analyze a video and approve a clip", "href": first_niche},
         {"done": bool(posted), "text": "Publish your first clip", "href": "/queue"},
+        {"done": bool(os.environ.get("CM_DISCORD_WEBHOOK") or os.environ.get("CM_TELEGRAM_BOT_TOKEN")),
+         "text": "Get alerts on your phone (Discord or Telegram)", "href": "/settings"},
+        {"done": any(n.autopilot and n.auto_publish for n in niches),
+         "text": "Turn on Autopilot + auto-posting for a niche (it then runs by itself)", "href": first_niche},
+        *([{"done": autostart.enabled(), "text": "Start Clip Machine with Windows (runs after every restart)",
+            "href": "/settings#autostart"}] if autostart.supported() else []),
     ]
 
 
@@ -339,11 +346,33 @@ def settings_page(request: Request, saved: str | None = None):
     from .. import settings_store as st
 
     phone_on = os.environ.get("CM_PHONE_ACCESS", "").lower() in ("on", "1", "yes", "true") and os.environ.get("CM_APP_PASSWORD")
+    from .. import autostart
+
     return templates.TemplateResponse(request, "settings.html", {
+        "autostart_supported": autostart.supported(), "autostart_on": autostart.enabled(),
         "phone_url": f"http://{lan_ip()}:{request.url.port or 8000}" if phone_on else "",
         "sections": st.SECTIONS, "values": st.current(), "masked": st.masked, "defaults": SETTING_DEFAULTS,
         "saved": None if saved is None else [k for k in saved.split(",") if k],
     })
+
+
+@app.post("/settings/autostart")
+async def set_autostart(request: Request):
+    from urllib.parse import quote
+
+    from .. import autostart
+
+    f = await _form(request)
+    try:
+        if f.get("on") == "1":
+            autostart.enable()
+            msg = "Clip Machine now starts by itself when you log in to Windows (minimized, no browser tab)."
+        else:
+            autostart.disable()
+            msg = "Clip Machine no longer starts with Windows."
+    except Exception as e:  # noqa: BLE001
+        return RedirectResponse(f"/settings?err={quote(str(e))}", status_code=303)
+    return RedirectResponse(f"/settings?ok={quote(msg)}", status_code=303)
 
 
 @app.post("/settings")
@@ -1338,6 +1367,7 @@ async def add_slide(request: Request, cid: int):
 @app.get("/connections")
 def connections(request: Request, meta: str = "", niche_id: int | None = None, err: str = "", connected: str = ""):
     from ..publish import meta as meta_pub
+    from ..publish import tiktok as tiktok_pub
     from ..publish.youtube import client_config
 
     with session() as s:
@@ -1352,6 +1382,7 @@ def connections(request: Request, meta: str = "", niche_id: int | None = None, e
     return templates.TemplateResponse(request, "connections.html", {
         "accounts": accounts, "niches": niches, "nmap": {n.id: n for n in niches}, "google_ready": google_ready,
         "meta_ready": meta_pub.configured(), "found": found, "meta_state": meta, "err": err, "connected": connected,
+        "tiktok_ready": tiktok_pub.configured(), "tiktok_mode": tiktok_pub.mode(), "redirect_tiktok": tiktok_pub.redirect_uri(),
         "default_niche": niche_id or (niches[0].id if niches else None), "redirect_meta": meta_pub.redirect_uri(),
         "redirect_google": settings.base_url.rstrip("/") + "/oauth/google/callback",
     })
@@ -1367,6 +1398,39 @@ async def connect_youtube(request: Request):
         s.commit()
         s.refresh(a)
     return RedirectResponse(f"/accounts/{a.id}/connect", status_code=303)
+
+
+@app.get("/connections/tiktok")
+def connect_tiktok(niche_id: int):
+    from ..publish.tiktok import TikTokError, login_url
+
+    try:
+        return RedirectResponse(login_url(niche_id))
+    except TikTokError as e:
+        return RedirectResponse(f"/connections?err={e}", status_code=303)
+
+
+@app.get("/oauth/tiktok/callback")
+def tiktok_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
+    from ..publish.tiktok import TikTokError, finish_login
+
+    if error or not code:
+        return RedirectResponse(f"/connections?err=TikTok+login+cancelled:+{error_description or error}", status_code=303)
+    try:
+        account, created = finish_login(code, state)
+    except (TikTokError, KeyError) as e:
+        return RedirectResponse(f"/connections?err={e}", status_code=303)
+    return RedirectResponse(f"/connections?connected={account.handle}+on+TikTok", status_code=303)
+
+
+@app.post("/accounts/{account_id}/test")
+def test_account(account_id: int):
+    from urllib.parse import quote
+
+    from ..publish.check import test_account as run_test
+
+    ok, msg = run_test(_get(Account, account_id))
+    return RedirectResponse(f"/connections?{'ok' if ok else 'err'}={quote(msg)}#acc{account_id}", status_code=303)
 
 
 @app.get("/connections/meta")

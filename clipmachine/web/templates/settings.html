@@ -7,6 +7,16 @@
 {% if saved is not none %}
 <div class="card banner {{ 'ok-b' if saved else '' }}">{% if saved %}✅ Saved {{ saved|join(', ') }}. <b>Restart to apply:</b> click the black window, press Ctrl+C, then double-click start.bat.{% else %}Nothing changed.{% endif %}</div>
 {% endif %}
+{% if autostart_supported %}
+<section class="card" id="autostart">
+  <div class="row between">
+    <div><h3>🖥 Start with Windows</h3>
+      <p class="muted small">{% if autostart_on %}On: Clip Machine starts by itself when you log in (minimized) and keeps the PC awake while it runs, so posts and autopilot never stop.{% else %}Off: you start it with start.bat. Turn on to have it run by itself after every restart.{% endif %}</p></div>
+    <form method="post" action="/settings/autostart"><input type="hidden" name="on" value="{{ '0' if autostart_on else '1' }}">
+      <button class="{{ 'ghost' if autostart_on else '' }}">{{ 'Turn off' if autostart_on else 'Turn on' }}</button></form>
+  </div>
+</section>
+{% endif %}
 <form method="post" action="/settings">
   {% for title, fields in sections %}
   <section class="card">

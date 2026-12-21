@@ -84,9 +84,24 @@ Without the optional keys, discovery falls back to YouTube RSS. Pasting URLs, an
   One-time setup: create an app at developers.facebook.com/apps (Instagram API with Facebook Login), add the redirect URI
   `{CM_BASE_URL}/oauth/meta/callback`, put `META_APP_ID` / `META_APP_SECRET` in `.env`. Development mode is enough for
   your own Pages.
-- **TikTok / anything else**: added as "download & post": the app prepares the video and caption, you post it.
+- **TikTok**: Connect TikTok → TikTok sign-in → clips upload by themselves. One-time setup: create a **Desktop** app at
+  developers.tiktok.com with **Login Kit** + **Content Posting API** (scopes `user.info.basic`, `user.info.profile`,
+  `video.list`, `video.upload`), redirect URI `{CM_BASE_URL}/oauth/tiktok/callback`, submit it for review, then put
+  `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` in Settings. Two modes (`CM_TIKTOK_MODE`):
+  - `inbox` (default, works right away): each clip lands in the TikTok app as a draft. TikTok notifies you; tap it,
+    paste the caption (sent to your phone too, and a Copy button on the Posts page) and Post. Public, one tap per clip.
+    TikTok allows 5 waiting drafts per account per day. Once you post, the next view refresh links the post and
+    tracks its views.
+  - `direct`: posts straight to the profile, no tap. TikTok keeps these **private until your app passes TikTok's
+    audit** (add `video.publish` + Direct Post to the app); after it passes, set `CM_TIKTOK_PRIVACY=PUBLIC_TO_EVERYONE`.
+- **Anything else**: added as "download & post": the app prepares the video and caption, you post it.
 
-Every page has a niche, a posts-per-day limit and an on/off switch.
+Every page has a niche, a posts-per-day limit, an on/off switch and a **Test** button (checks the login and posting
+permission with the platform, posts nothing).
+
+**Run hands-free (Windows)**: ⚙ Settings → **Start with Windows** → Turn on. Clip Machine then starts minimized when
+you log in, and keeps the PC from sleeping while it runs (`CM_KEEP_AWAKE=0` to allow sleep), so autopilot and
+scheduled posts keep going.
 
 ## Who can we clip? (rights)
 

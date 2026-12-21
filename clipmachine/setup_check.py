@@ -111,6 +111,30 @@ def check_meta() -> Check:
     return Check(name, "ok", f"Works. {n} Instagram/Facebook page(s) connected" + ("." if n else ": open Connections → Connect with Facebook."))
 
 
+def check_tiktok() -> Check:
+    name = "TikTok app (TikTok posting)"
+    if not (settings.tiktok_client_key and settings.tiktok_client_secret):
+        return Check(name, "warn", "Not set (optional): TikTok uploads need TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET "
+                                   "(steps on the Connections page).")
+    try:
+        r = requests.post("https://open.tiktokapis.com/v2/oauth/token/", timeout=20, data={
+            "client_key": settings.tiktok_client_key, "client_secret": settings.tiktok_client_secret,
+            "grant_type": "client_credentials"}, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    except requests.RequestException as e:
+        return Check(name, "fail", f"Could not reach TikTok: {e}")
+    if not r.ok or "access_token" not in (r.json() if r.headers.get("content-type", "").startswith("application/json") else {}):
+        return Check(name, "fail", "TikTok rejected the Client key / secret: copy them again from developers.tiktok.com → "
+                                   "Manage apps → your app (the app must be approved, not just saved as a draft).")
+    from sqlmodel import select
+
+    from .db import Account, session
+
+    with session() as s:
+        n = len(s.exec(select(Account).where(Account.publisher == "tiktok_api")).all())
+    return Check(name, "ok", f"Works ({settings.tiktok_mode} mode). {n} TikTok account(s) connected"
+                 + ("." if n else ": open Connections → Connect TikTok."))
+
+
 def check_tools() -> list[Check]:
     out = []
     ff = shutil.which("ffmpeg")
@@ -147,4 +171,4 @@ def check_tools() -> list[Check]:
 
 
 def run_all() -> list[Check]:
-    return [check_claude(), check_youtube_key(), check_twitch(), check_google_oauth(), check_meta(), *check_tools()]
+    return [check_claude(), check_youtube_key(), check_twitch(), check_google_oauth(), check_meta(), check_tiktok(), *check_tools()]

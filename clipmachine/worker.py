@@ -259,6 +259,10 @@ def loop(stop: threading.Event | None = None, idle_sleep: float = 2.0, fast_lane
     stop = stop or threading.Event()
     if not fast_lane and lead:
         recover_stuck()
+        from .autostart import keep_awake
+
+        if keep_awake():  # Windows: no sleep while the app runs, so schedules and autopilot keep going
+            log.info("keeping the PC awake while Clip Machine runs (CM_KEEP_AWAKE=0 to turn off)")
     while not stop.is_set():
         try:
             if not fast_lane and lead:
