@@ -102,6 +102,11 @@ credit). **unverified** = not confirmed yet, can't be posted; **blocked** = neve
   Content Rewards / Whop links (🟢) or "no reuploads" (🔴), and shows the exact quote. One click confirms
   (✓ permission / ✓ campaign / Block). It never grants rights by itself: a misread sentence could get your page struck.
 
+**🛡 Takedown guard**: every view refresh (3-hourly) also checks that your posts are still up. A YouTube video that
+disappears (twice in a row), is rejected, or is blocked in some countries (a Content ID claim), or an Instagram post
+that no longer exists, is flagged on the dashboard and sent to your phone. That creator is paused (no autopilot
+analyses or posts) and their queued posts are held until you click **Resume** or **Block**.
+
 ## Publishing
 
 - **🚀 Publish…** on a clip (Publish queue) or a carousel opens a dialog: tick the pages (any niche; pages that

@@ -578,8 +578,8 @@ def publish_post(post_id: int) -> str:
         account = s.get(Account, post.account_id)
     if account is None:
         raise PermissionError("The account for this post was removed.")
-    if post.status in ("cancelled", "posted", "exported"):
-        return post.status  # nothing to do (cancelled in the calendar, or already out)
+    if post.status in ("cancelled", "posted", "exported", "held", "removed"):
+        return post.status  # nothing to do (cancelled, held by the takedown guard, or already out)
     if post.status == "publishing":
         # A previous attempt got as far as uploading and then died (crash, network). It may already be live:
         # never repeat it automatically, that could post the same video twice.

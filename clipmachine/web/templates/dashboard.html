@@ -80,6 +80,26 @@
   {% else %}<p class="muted small">Views show up here once you post (YouTube and Instagram update automatically every 3 hours; type in views for other platforms on the Posts page).</p>{% endif %}
 </section>
 
+{% if safety.hits or safety.paused %}
+<section class="card safety">
+  <h3>🛡 Page safety</h3>
+  <p class="muted small">Posts that were taken down or claimed (checked with every view refresh). The creator is paused and their queued posts are held until you decide.</p>
+  {% for c in safety.paused %}
+  <div class="row between small evidence no">
+    <div><b>{{ c.name }}</b> paused: {{ c.paused_reason }}{% if safety.held.get(c.id) %} · {{ safety.held[c.id] }} post(s) held{% endif %}</div>
+    <div class="row">
+      <form method="post" action="/creators/{{ c.id }}/resume"><button class="sm ghost" title="Clip them again{% if safety.held.get(c.id) %} and put the held posts back in the schedule{% endif %}">Resume{% if safety.held.get(c.id) %} &amp; post held{% endif %}</button></form>
+      <form method="post" action="/creators/{{ c.id }}/block"><button class="sm" onclick="return confirm('Never clip {{ c.name }} again? Held posts are cancelled.')">Block</button></form>
+    </div>
+  </div>
+  {% endfor %}
+  {% for p in safety.hits %}{% set a = top_accounts.get(p.account_id) %}
+  <div class="small">{{ '🚫 taken down' if p.takedown == 'removed' else '⚠ claimed' }} · {{ a.platform if a else '' }} {{ a.handle if a else '' }} · {{ p.takedown_at|ago }}{% if p.external_url %} · <a href="{{ p.external_url }}" target="_blank">open</a>{% endif %}
+    <div class="muted">{{ p.error }}</div></div>
+  {% endfor %}
+</section>
+{% endif %}
+
 {{ insights_card(insights) }}
 
 {% if hook_tests %}

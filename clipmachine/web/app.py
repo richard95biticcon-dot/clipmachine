@@ -295,9 +295,10 @@ def _results_context() -> dict:
     with session() as s:
         accounts = {a.id: a for a in s.exec(select(Account)).all()}
         clips = {c.id: c for c in s.exec(select(Clip).where(Clip.id.in_([p.clip_id for p in res["top"]]))).all()}
-    from .. import insights
+    from .. import guard, insights
 
     return {"results": res, "top_accounts": accounts, "top_clips": clips, "hook_tests": stats.hook_tests(),
+            "safety": guard.summary(),
             "insights": insights.report(),
             "disk": housekeeping.human(housekeeping.disk_usage()), "keep_days": housekeeping.keep_days()}
 
@@ -553,6 +554,24 @@ async def add_creator(request: Request, niche_id: int):
             live_clip=f.get("live_clip") == "on",
         ))
         s.commit()
+    return _back(request)
+
+
+@app.post("/creators/{creator_id}/resume")
+def resume_creator(request: Request, creator_id: int):
+    from .. import guard
+
+    _get(Creator, creator_id)
+    n = guard.resume(creator_id)
+    return _back(request) if not n else RedirectResponse(f"/calendar?ok=Released+{n}+held+post(s)", status_code=303)
+
+
+@app.post("/creators/{creator_id}/block")
+def block_creator(request: Request, creator_id: int):
+    from .. import guard
+
+    _get(Creator, creator_id)
+    guard.block(creator_id)
     return _back(request)
 
 
@@ -1575,7 +1594,7 @@ async def reschedule_post(request: Request, post_id: int):
     with session() as s:
         p = s.get(Post, post_id)
         job = s.exec(select(Job).where(Job.kind == "publish_post", Job.ref_id == post_id, Job.status == "pending")).first()
-        if p is None or p.status not in ("queued", "failed"):
+        if p is None or p.status not in ("queued", "failed", "held"):
             return _back(request, "/calendar")
         if action == "cancel":
             p.status, p.error = "cancelled", "cancelled by you"

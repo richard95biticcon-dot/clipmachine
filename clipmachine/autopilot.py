@@ -54,6 +54,8 @@ def tick() -> list[str]:
             if room <= 0:
                 break
             c = creators.get(src.creator_id)
+            if src.creator_id and c is None:
+                continue  # paused (e.g. by the takedown guard) or removed
             if source_rights(src, c) not in RIGHTS:
                 continue
             try:
@@ -136,8 +138,11 @@ def after_render(clip_id: int) -> int:
         src = s.get(Source, clip.source_id) if clip else None
         niche = s.get(Niche, src.niche_id) if src else None
         already = s.exec(select(Post).where(Post.clip_id == clip_id)).first()
+        creator = s.get(Creator, src.creator_id) if src and src.creator_id else None
     if not clip or not clip.auto or not niche or not niche.auto_publish or already:
         return 0
+    if creator and not creator.active:
+        return 0  # paused: don't post more of their clips
     return len(schedule_clip(clip_id, direct_accounts(niche.id)))
 
 

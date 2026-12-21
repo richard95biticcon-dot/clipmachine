@@ -35,7 +35,7 @@ table { width: 100%; border-collapse: collapse; } th, td { text-align: left; pad
 .pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .st { font-size: 12px; padding: 1px 7px; border-radius: 6px; background: var(--panel2); }
 .st.done, .st.ready, .st.rendered, .st.posted, .st.exported, .st.approved { color: #8be3b3; }
-.st.failed { color: var(--err); } .st.running, .st.analyzing, .st.rendering, .st.publishing, .st.queued, .st.pending, .st.live_wait { color: #f3cf6b; }
+.st.failed, .st.removed { color: var(--err); } .st.held { color: #f3cf6b; } .st.running, .st.analyzing, .st.rendering, .st.publishing, .st.queued, .st.pending, .st.live_wait { color: #f3cf6b; }
 .niche { color: var(--text); display: block; } .niche:hover { border-color: var(--accent); text-decoration: none; }
 .source { display: flex; gap: 12px; align-items: flex-start; } .source img, .thumb-ph { width: 150px; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: var(--panel2); flex: none; }
 .source.live { border-color: #6d1d20; } .source.skipped { opacity: .5; }

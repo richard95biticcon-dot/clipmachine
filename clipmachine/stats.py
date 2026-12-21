@@ -31,19 +31,45 @@ def youtube_id(post: Post) -> str:
 def refresh_youtube(posts: list[Post]) -> int:
     if not settings.youtube_api_key:
         return 0
+    from . import guard
+
     ids = {youtube_id(p): p for p in posts if youtube_id(p)}
     done = 0
     keys = list(ids)
     for i in range(0, len(keys), 50):
-        r = requests.get("https://www.googleapis.com/youtube/v3/videos", timeout=30, params={
-            "part": "statistics", "id": ",".join(keys[i:i + 50]), "key": settings.youtube_api_key})
+        batch = keys[i:i + 50]
+        try:
+            r = requests.get("https://www.googleapis.com/youtube/v3/videos", timeout=30, params={
+                "part": "statistics,status,contentDetails", "id": ",".join(batch), "key": settings.youtube_api_key})
+        except requests.RequestException as e:
+            log.warning("YouTube stats failed: %s", e)
+            continue
         if not r.ok:
             log.warning("YouTube stats failed: %s", r.text[:200])
-            continue
+            continue  # an API problem says nothing about the videos
+        found = set()
         for item in r.json().get("items", []):
-            st = item.get("statistics", {})
-            _store(ids[item["id"]], int(st.get("viewCount", 0) or 0), int(st.get("likeCount", 0) or 0))
+            post = ids[item["id"]]
+            found.add(item["id"])
+            st, status = item.get("statistics", {}), item.get("status", {})
+            _store(post, int(st.get("viewCount", 0) or 0), int(st.get("likeCount", 0) or 0), missing=0)
             done += 1
+            if status.get("uploadStatus") == "rejected":
+                guard.report(post, "removed", f"YouTube rejected/removed it ({status.get('rejectionReason', 'no reason given')}). "
+                                              "Check YouTube Studio for a copyright notice.")
+                continue
+            rr = item.get("contentDetails", {}).get("regionRestriction", {})
+            if rr.get("blocked") or "allowed" in rr:
+                n = len(rr.get("blocked", [])) if rr.get("blocked") else "most"
+                guard.report(post, "claimed", f"YouTube blocks it in {n} countries, which usually means a Content ID "
+                                              "claim. See YouTube Studio > Content > Copyright.")
+        for vid in set(batch) - found:
+            post = ids[vid]
+            misses = post.missing_checks + 1
+            _store(post, post.views, post.likes, missing=misses)
+            if misses >= guard.MISSING_CHECKS:
+                guard.report(post, "removed", "The video is no longer on YouTube (deleted, made private or taken "
+                                              "down). Check YouTube Studio for a copyright notice.")
     return done
 
 
@@ -62,18 +88,25 @@ def refresh_instagram(post: Post, account: Account) -> bool:
         log.info("Instagram views unavailable for post %s: %s", post.id, e)
     try:
         likes = int(graph("GET", post.external_id, account.access_token, fields="like_count").get("like_count", 0))
-    except MetaError:
-        pass
+    except MetaError as e:
+        if e.not_found:
+            from . import guard
+
+            guard.report(post, "removed", f"The post is gone from Instagram {account.handle} (deleted or taken "
+                                          "down). Check the app's notifications for a copyright notice.")
+            return False
     if views is None and likes is None:
         return False
     _store(post, views if views is not None else post.views, likes if likes is not None else post.likes)
     return True
 
 
-def _store(post: Post, views: int, likes: int) -> None:
+def _store(post: Post, views: int, likes: int, missing: int | None = None) -> None:
     with session() as s:
         row = s.get(Post, post.id)
         row.views, row.likes, row.stats_at = max(row.views, views), likes, utcnow()
+        if missing is not None:
+            row.missing_checks = missing
         s.add(row)
         s.commit()
 

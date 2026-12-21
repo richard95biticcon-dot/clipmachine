@@ -39,7 +39,14 @@ found_pages: dict[str, list[dict]] = {}  # oauth state -> pages found after logi
 
 
 class MetaError(RuntimeError):
-    pass
+    def __init__(self, msg: str, code: int | None = None, subcode: int | None = None):
+        super().__init__(msg)
+        self.code, self.subcode = code, subcode
+
+    @property
+    def not_found(self) -> bool:
+        """The object (e.g. a post) doesn't exist any more."""
+        return self.code == 100 and self.subcode == 33
 
 
 def graph_url(path: str) -> str:
@@ -57,7 +64,7 @@ def _check(r: requests.Response) -> dict:
     msg = err.get("error_user_msg") or err.get("message") or r.text[:300]
     if err.get("code") == 190:
         msg = "Meta login expired or was revoked: reconnect on the Connections page. (" + msg + ")"
-    raise MetaError(f"Meta API: {msg}")
+    raise MetaError(f"Meta API: {msg}", err.get("code"), err.get("error_subcode"))
 
 
 def graph(method: str, path: str, token: str, **params: Any) -> dict:

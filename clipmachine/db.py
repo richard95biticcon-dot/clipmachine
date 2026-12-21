@@ -82,6 +82,7 @@ class Creator(SQLModel, table=True):
     permission_hint: str = ""  # yes | no | none: what their channel text says about clipping (permissions.py)
     permission_evidence: str = ""  # JSON: the quote and where it was found
     permission_checked_at: Optional[datetime] = None
+    paused_reason: str = ""  # set by the takedown guard: why this creator was paused
     created_at: datetime = Field(default_factory=utcnow)
 
     @property
@@ -192,6 +193,9 @@ class Post(SQLModel, table=True):
     paid_usd: float = 0.0  # payout received for this post
     hook_variant: int = 0  # which on-screen hook this post used (0 = main, 1+ = A/B alternatives)
     hook_used: str = ""  # the exact hook text this post went out with (A/B results survive hook edits)
+    takedown: str = ""  # "" | removed | claimed (guard.py)
+    takedown_at: Optional[datetime] = None
+    missing_checks: int = 0  # view refreshes in a row that couldn't find the video
     created_at: datetime = Field(default_factory=utcnow)
     posted_at: Optional[datetime] = None
 
